@@ -141,3 +141,6 @@ ordered by decreasing severity.
      location.
    - Codex credentials live in `~/.codex/auth.json`, managed by `codex login`;
      the bridge never touches or logs them.
+
+Experimental session carry copies only the rollout. The destination account
+uses its own credentials, configuration, and sandbox policy.

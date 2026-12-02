@@ -3,6 +3,7 @@ import json
 import importlib.util
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -3288,6 +3289,105 @@ class ScheduleGetAndMultiAskTests(unittest.TestCase):
         b = self._bridge()
         final, sent, prompts = self._serve(b, four, [ok, ok, ok], [self._ask({"op": "list"})])
         self.assertNotIn(bridge.SCHEDULE_SENTINEL, final)
+
+
+class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_here_defers_copy_until_turn_start(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.bindings["c1"] = {"session_id": "old", "cwd": tmp}
+
+            instance.post = Mock()
+            relative = "sessions/2026/12/02/rollout-test-old.jsonl"
+            original = instance.accounts["work"] / relative
+            copied = instance.accounts["personal"] / relative
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"one\n")
+            self.assertIn("will move", instance._cmd_switch("personal --here", "c1"))
+            self.assertFalse(copied.exists())
+            current = instance.bindings["c1"]
+            self.assertEqual(current["session_id"], "old")
+            self.assertEqual(current["session_account"], "work")
+            await instance._prepare_session_carry("c1", {}, current, "personal")
+            self.assertEqual(copied.read_bytes(), b"one\n")
+            self.assertEqual(current["session_account"], "personal")
+
+    async def test_caps_pause_then_continue_on_reset(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1",
+                                "CODEX_ACCOUNT_CAPS": "work:5h=90/week=95,personal:80",
+                                "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            reset = time.time() + 5
+            instance.fallback_usage.update({
+                name: {"windows": [{"window_minutes": 300, "used_percent": 99, "resets_at": reset}]}
+                for name in instance.accounts
+            })
+            seen = []
+
+            async def run(_key, frame, _binding, _text):
+                seen.append(frame["_fallback_account"])
+                return "done"
+
+            async def reset_work(_delay):
+                instance.fallback_usage["work"]["windows"][0]["resets_at"] = time.time() - 1
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", side_effect=reset_work):
+                reply = await instance._run_with_fallback("c1", {}, {}, "hello")
+            self.assertEqual(reply, "done")
+            self.assertEqual(seen, ["work"])
+            self.assertIn("queued", instance.post.call_args.args[1])
+
+    async def test_retries_transient_errors_before_moving_and_passes_through_tool_errors(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            seen = []
+
+            async def run(_key, frame, _binding, text):
+                account = frame["_fallback_account"]
+                seen.append(account)
+                if account == "work":
+                    return "(codex error) 503 temporarily unavailable"
+                self.assertIn("previous run was interrupted", text)
+                return "(codex error) context too long"
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock) as delay:
+                reply = await instance._run_with_fallback("c1", {}, {}, "hello")
+            self.assertEqual(reply, "(codex error) context too long")
+            self.assertEqual(seen, ["work", "work", "work", "personal"])
+            self.assertEqual(delay.await_count, 2)
+
+    def test_session_file_backups_only_for_divergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            target = root / "target"
+            source.write_bytes(b"first\nsecond\n")
+            target.write_bytes(b"first\n")
+            bridge._carry_file(source, target)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            inode = target.stat().st_ino
+            bridge._carry_file(source, target)
+            self.assertEqual(target.stat().st_ino, inode)
+            target.write_bytes(b"divergent\n")
+            bridge._carry_file(source, target)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(next(root.glob("target.bak-*")).read_bytes(), b"divergent\n")
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
      session: **Always allow Bash covers all shell commands**. Grants are now
      persisted on disk in `state.json`, written with owner-only mode `0600`.
      They survive bridge restarts and automatic session-id rotation, but are
-     cleared by explicit session changes (`/new`, `/use`, account switches,
+     cleared by explicit session changes (`/new`, `/use`,
      new worktrees). New threads/forks inherit no grants. Model changes keep
      grants for the same session. Lowering the effective
      permission mode, including through `reset`, clears grants; raising or
@@ -208,3 +208,6 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
 | `/sessions` / `/status` disclosure (privacy 1, 3) | Open | `format_sessions`, `_cmd_status` |
 | `state.json` perms (privacy 4) | Fixed on save (0600) | `_save_state` |
 | Plaintext API key (privacy 4) | Open | operational |
+
+A bridge-managed account move preserves the session-scoped approval grant for
+the same session ID. Rebinding with `/use` clears the grant.
