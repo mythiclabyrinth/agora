@@ -322,9 +322,12 @@ Then configure ordered `name:path` pairs in the bridge `.env` and restart:
 CLAUDE_ACCOUNTS=work:~/.claude,personal:~/.claude-personal
 ```
 
-Use `/switch` to list accounts and `/switch personal --here` to change
-this chat's account. `/switch --here --reset` resumes following the bridge
-default. A bridge-wide change applies to unpinned chats on their next message.
+Use `/switch` to list accounts, `/switch <name>` to change the bridge-wide
+default, and `/switch personal --here` to change this chat's account.
+`/switch --here --reset` resumes following the bridge default. A bridge-wide
+change applies to unpinned chats on their next message. The bridge-wide
+switch requires all turns and background children to finish. Credential
+overrides such as `ANTHROPIC_API_KEY` also prevent account switching.
 A move carries the session ID, its project artifacts and the bridge's session
 tool approvals. The usage panel shows the bridge-wide account.
 
@@ -346,13 +349,21 @@ account is tried first, then the remaining configured accounts in order.
 Use `/fallback work,personal --here` for a thread-specific order, and
 `/fallback off --here` or `/fallback on --here` to toggle it. `/fallback`
 shows the order, caps and last known usage.
+A thread pinned with `/switch <account> --here` keeps using that account unless
+you enable fallback or set an order in the thread. Forks inherit the parent
+chat’s fallback setting. If a failed turn moves,
+the fallback account can see the original message in the session and again
+in the retry prompt with a note about partial work.
+
 
 Set `CLAUDE_ACCOUNT_CAPS=work:90,personal:80` for a cap on every usage
 window, or `work:5h=90/week=95,personal:80` for per-window caps. Use
-`/fallback cap personal 80` to persist a bridge-wide cap from chat. Caps
-apply before a turn. A turn that crosses a cap can finish. If every
-candidate is capped, the turn waits in the bridge's in-memory queue and
-`/stop` cancels it. The primary becomes eligible again after its reset or
+`/fallback cap personal 80` to override all usage windows for that account from chat. Use
+`/fallback cap personal reset` to restore the configured caps. Caps
+apply before a turn. A turn that crosses a cap can finish. When no account
+can run an interactive turn, the bridge reports the known reset times
+immediately. Resend the message when an account is available. Claude scheduled posts can bypass soft caps. With limit deferral enabled,
+posts that hit hard limits can be rescheduled. The primary becomes eligible again after its reset or
 after usage falls below its cap by 10 percentage points.
 
 
