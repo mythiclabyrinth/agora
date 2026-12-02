@@ -771,6 +771,7 @@ class CompactionDeferred(Exception):
 # Why a held child was retired when its conversation was rebound. Named because
 # the channel notice keys off it and _stopped_message prints it.
 BINDING_CHANGED = "the binding changed"
+FALLBACK_ACCOUNT_FAILED = "the account failed and the turn is moving to a fallback"
 # Why one was retired because it could not read a new message's files.
 ATTACHMENTS_UNREADABLE = "the running process could not read a new message's files"
 
@@ -3285,13 +3286,11 @@ class Bridge:
             return await self.run_claude(key, frame, binding, text)
         live = self.live.get(key)
         if live is not None and live.alive:
-            if self._fallback_block(live.spawned_with[2])[0]:
+            live_account = live.spawned_with[2]
+            if self._fallback_block(live_account)[0]:
                 return "(claude error) The active account is capped. Wait for its background follow-up to finish before switching."
-            frame["_fallback_account"] = live.spawned_with[2]
-            try:
-                return await self.run_claude(key, frame, binding, text)
-            finally:
-                frame.pop("_fallback_account", None)
+            # Try the held child first, then handle its errors like a fresh run.
+            order = [live_account, *(account for account in order if account != live_account)]
 
         if binding.get("session_id"):
             binding.setdefault("session_account", self.binding_account(binding))
@@ -3334,6 +3333,14 @@ class Bridge:
                     continue
                 if previous and previous != account and index == 0:
                     self.post(frame, f"Returning to {account}; it is eligible again.")
+                live = self.live.get(key)
+                if live is not None and live.spawned_with[2] != account and live.spawned_with[2] in attempted:
+                    await self._end_live_run(key, FALLBACK_ACCOUNT_FAILED)
+                    # The CLI must stop writing before we copy its session.
+                    await live.proc.wait()
+                    if key in self.stop_requested:
+                        self.stop_requested.discard(key)
+                        raise RunStopped
                 frame["_fallback_account"] = account
                 try:
                     for attempt in range(3):
@@ -5798,6 +5805,7 @@ class Bridge:
         why = {
             BINDING_CHANGED: ("this conversation's session or settings changed "
                               "(for example /new or /model, or a bridge default)"),
+            FALLBACK_ACCOUNT_FAILED: FALLBACK_ACCOUNT_FAILED,
             ATTACHMENTS_UNREADABLE: ("the running process could not read the "
                                      "files in a new message"),
         }.get(live.ended_reason or "") if live.stopping else None

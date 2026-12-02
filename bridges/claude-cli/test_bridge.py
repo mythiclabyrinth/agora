@@ -7707,6 +7707,62 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(copied.read_bytes(), b"one\n")
             self.assertEqual(current["session_account"], "personal")
 
+    async def test_failed_injected_turn_retires_live_child_before_resuming_on_fallback(self):
+        for failure in ("You've hit your usage limit", "401 Unauthorized"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                instance = make_bridge()
+                instance.accounts = {name: Path(tmp) / name for name in ("work", "personal")}
+                instance.account = "work"
+                instance.fallback_cap_blocks = {}
+                instance.fallback_retry_after = {}
+                instance.claude_bin = "claude"
+                instance.default_model = None
+                instance.default_permission_mode = "acceptEdits"
+                instance.base_claude_args = []
+                instance.timeout = 2
+                instance.progress = Mock()
+                instance._append_system_args = Mock(return_value=[])
+                instance._stage_attachments = Mock(side_effect=lambda _frame, text, _tmp: text)
+                instance._conversation_att_dir = Mock(return_value=tmp)
+                binding = instance.bindings["c1"] = {
+                    "cwd": tmp, "session_id": "sess-1", "fallback": ["work", "personal"],
+                }
+                relative = "projects/project/sess-1.jsonl"
+                original = instance.accounts["work"] / relative
+                copied = instance.accounts["personal"] / relative
+                original.parent.mkdir(parents=True)
+                original.write_bytes(b"history\n")
+                frame = {"channel_id": "c1"}
+                old_proc = _fake_proc([], returncode=None)
+                live = bridge.LiveRun(old_proc, "c1", frame, binding,
+                                      (None, "acceptEdits", "work"), [])
+                instance.live["c1"] = live
+                instance.procs["c1"] = old_proc
+
+                async def inject(held_child, *_args, **_kwargs):
+                    self.assertIs(held_child, live)
+                    self.assertTrue(live.alive)
+                    return f"(claude error) {failure}"
+
+                instance._inject_into_live = AsyncMock(side_effect=inject)
+
+                async def spawn(*command, **kwargs):
+                    self.assertFalse(live.alive)
+                    old_proc.wait.assert_awaited()
+                    self.assertEqual(copied.read_bytes(), b"history\n")
+                    self.assertIn("--resume", command)
+                    self.assertIn("sess-1", command)
+                    self.assertEqual(kwargs["env"]["CLAUDE_CONFIG_DIR"],
+                                     str(instance.accounts["personal"]))
+                    return _fake_proc([_result("continued")], eof_after_feed=True)
+
+                with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn) as launch:
+                    reply = await instance._run_with_fallback("c1", frame, binding, "continue")
+                self.assertEqual(reply, "continued")
+                old_proc.kill.assert_called_once()
+                launch.assert_awaited_once()
+                self.assertEqual(binding["session_account"], "personal")
+
     async def test_caps_pause_then_continue_on_reset(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             bridge.os.environ, {"CLAUDE_FALLBACK": "1",
