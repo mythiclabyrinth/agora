@@ -2051,6 +2051,7 @@ class Bridge:
         self.fallback_usage[account] = last_usage
         if account == getattr(self, "account", "default"):
             self.last_usage_frame = last_usage
+        if not self._update_usage_panel(force=True) and account == getattr(self, "account", "default"):
             self.send(last_usage)
 
     def clear_expired_limit(self, *, successful_turn: bool = False, emit: bool = True) -> None:
@@ -2062,12 +2063,133 @@ class Bridge:
                                      if k not in ("limited_until", "limited_window")}
             self.last_usage_frame["captured_at"] = time.time()
             self.fallback_usage[getattr(self, "account", "default")] = self.last_usage_frame
-            if emit:
+            if emit and not self._update_usage_panel(force=True):
                 self.send(self.last_usage_frame)
 
-    async def refresh_usage(self) -> None:
+    def _usage_panel_account(self) -> tuple[str, str] | None:
+        if len(getattr(self, "accounts", {})) < 2 or not self._turn_fallback_order({}):
+            return None
+        account, states = self._select_run_account(None, {}, {})
+        if account is None or account == self.account:
+            return self.account, self.account
+        state, _ = states.get(self.account, ("", None))
+        reason = {"soft_capped": "capped", "hard_limited": "limited",
+                  "provisional_limit": "limited", "cooldown": "unavailable"}.get(state, "unavailable")
+        mode = "fallback"
+        return account, f"{account[:24]} ({mode}: {self.account[:14]} {reason})"[:64]
+
+    def _update_usage_panel(self, *, force: bool = False,
+                            primary_snapshot: dict | None = None) -> bool:
+        try:
+            return self._publish_usage_panel(force, primary_snapshot)
+        except Exception as error:
+            # Usage display is best-effort, including during turn cleanup.
+            log(f"usage panel update failed: {error!r}")
+            return True
+
+    def _publish_usage_panel(self, force: bool, primary_snapshot: dict | None) -> bool:
+        selection = self._usage_panel_account()
+        if selection is None:
+            return False
+        account, label = selection
+        epoch = getattr(self, "account_epoch", 0)
+        previous = getattr(self, "_usage_panel_sent", None)
+        primary = account == self.account
+        # _pump resets the marker on connect. The hub may still have a
+        # fallback frame from before reconnecting or restarting.
+        first_publish = previous is None and hasattr(self, "_usage_panel_sent")
+        returning = primary and (first_publish or (
+            previous is not None and previous[0] == epoch and previous[1] != account
+        ))
+        cached = getattr(self, "fallback_usage", {}).get(account) or {}
+        if primary:
+            current = primary_snapshot or getattr(self, "last_usage_frame", None) or {}
+            # A bridge-wide switch blanks old data. Only recovery within the
+            # same epoch may select a newer cached snapshot for the primary.
+            if not returning or cached.get("captured_at", 0) <= current.get(
+                "captured_at", 0
+            ):
+                cached = current
+        visible = {
+            # The hub preserves omitted metadata. Explicit nulls clear
+            # another account's plan or credit balance when none is known.
+            "plan": None, "credits": None,
+            "availability": "unavailable", "windows": [], "captured_at": time.time(),
+            **cached, "type": "usage_update", "agent_id": self.agent_id,
+            "provider": "claude", "account": label,
+        }
+        reset = self._known_limit_reset(account)
+        if reset != visible.get("limited_until") or reset <= time.time():
+            visible.pop("limited_window", None)
+        if reset > time.time():
+            visible["limited_until"] = reset
+        else:
+            visible.pop("limited_until", None)
+        if not visible["windows"]:
+            if primary and "limited_until" in visible:
+                visible["availability"] = "available"
+            elif primary and not returning:
+                return True
+            else:
+                visible["availability"] = "unavailable"
+                visible.pop("limited_until", None)
+                visible.pop("limited_window", None)
+        fingerprint = {key: value for key, value in visible.items() if key != "captured_at"}
+        current = (epoch, account, fingerprint)
+        if force or previous != current:
+            if returning and not visible["windows"] and "limited_until" in visible:
+                # An empty limited frame inherits the hub's previous windows.
+                # Clear the fallback snapshot before showing the primary limit.
+                self.send({key: value for key, value in {**visible, "availability": "unavailable"}.items()
+                           if key not in ("limited_until", "limited_window")})
+            self.send(visible)
+            self._usage_panel_sent = current
+        if (returning and primary_snapshot is None) or (
+            not primary and (previous is None or previous[:2] != current[:2])
+        ):
+            self._request_panel_refresh(account)
+        return True
+
+    def _request_panel_refresh(self, account: str) -> None:
+        pending = getattr(self, "_usage_panel_refreshes", None)
+        if pending is None:
+            pending = self._usage_panel_refreshes = {}
+        if account not in pending:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            refresh = (self.refresh_usage() if account == self.account
+                       else self.refresh_usage(panel_account=account))
+            task = pending[account] = loop.create_task(refresh)
+            epoch = getattr(self, "account_epoch", 0)
+
+            def finished(done: asyncio.Task) -> None:
+                pending.pop(account, None)
+                if done.cancelled():
+                    return
+                if error := done.exception():
+                    log(f"usage panel refresh failed: {error!r}")
+                    return
+                if epoch != getattr(self, "account_epoch", 0):
+                    try:
+                        selection = self._usage_panel_account()
+                        if selection and selection[0] == account and account != self.account:
+                            self._request_panel_refresh(account)
+                    except Exception as error:
+                        log(f"usage panel refresh retry failed: {error!r}")
+
+            task.add_done_callback(finished)
+
+    async def _watch_usage_panel(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            self._update_usage_panel()
+
+    async def refresh_usage(self, *, panel_account: str | None = None) -> None:
         """Fetch live subscription limits through Claude's zero-turn /usage command."""
         epoch = getattr(self, "account_epoch", 0)
+        prior = self.fallback_usage.get(panel_account) if panel_account is not None else None
         proc = None
         windows = None
         try:
@@ -2075,7 +2197,7 @@ class Bridge:
                 self.claude_bin, "-p", "/usage", "--output-format", "json",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=self.child_env(),
+                env=self.child_env(panel_account) if panel_account is not None else self.child_env(),
             )
             stdout, _stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=USAGE_REFRESH_TIMEOUT
@@ -2090,11 +2212,21 @@ class Bridge:
             if proc is not None and proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+        if panel_account is not None:
+            if windows and self.fallback_usage.get(panel_account) is prior:
+                self.fallback_usage[panel_account] = {
+                    **(prior or {}), "availability": "available", "windows": windows,
+                    "captured_at": time.time(),
+                }
+            selection = self._usage_panel_account()
+            if epoch == getattr(self, "account_epoch", 0) and selection and selection[0] == panel_account:
+                self._update_usage_panel(force=True)
+            return
         if epoch != getattr(self, "account_epoch", 0):
             return
         account = getattr(self, "account", "default")
         cached = self.fallback_usage.get(account)
-        current = self.last_usage_frame
+        current = getattr(self, "last_usage_frame", None)
         limits = cached or current or {}
         snapshot = current
         if not windows and cached and (not current or current.get("availability") == "unavailable"):
@@ -2127,7 +2259,10 @@ class Bridge:
                 visible["limited_until"] = reset
                 if reset != self.last_usage_frame.get("limited_until"):
                     visible.pop("limited_window", None)
-            self.send(visible)
+            if not self._update_usage_panel(force=True, primary_snapshot=visible):
+                self.send(visible)
+        else:
+            self._update_usage_panel(force=True, primary_snapshot={})
 
     def clear_usage(self) -> None:
         self.last_usage_frame = {
@@ -3496,12 +3631,14 @@ class Bridge:
             if parts[2] == "reset":
                 getattr(self, "fallback_cap_overrides", {}).pop(parts[1], None)
                 self._save_state()
+                self._update_usage_panel()
                 return f"{parts[1]} cap override reset."
             if re.fullmatch(r"[0-9]{1,3}", parts[2]) and int(parts[2]) <= 100:
                 if not hasattr(self, "fallback_cap_overrides"):
                     self.fallback_cap_overrides = {}
                 self.fallback_cap_overrides[parts[1]] = {"any": int(parts[2])}
                 self._save_state()
+                self._update_usage_panel()
                 return f"{parts[1]} cap set to {int(parts[2])}%."
         elif len(parts) == 2 and parts[1] == "--here":
             if key not in self.bindings:
@@ -3519,6 +3656,7 @@ class Bridge:
                 binding["fallback"] = requested
             self.bindings[key] = binding
             self._save_state()
+            self._update_usage_panel()
             return self._cmd_fallback(key, "")
         return "Usage: /fallback [on|off|a,b] --here | /fallback cap <account> <pct|reset>"
 
@@ -3584,7 +3722,7 @@ class Bridge:
             return "soft_capped", reset
         return "usable", None
 
-    def _select_run_account(self, key: str, binding: dict, frame: dict, *,
+    def _select_run_account(self, key: str | None, binding: dict, frame: dict, *,
                             order: list[str] | None = None, failed: set[str] | None = None, excluded: set[str] | None = None
                             ) -> tuple[str | None, dict[str, tuple[str, float | None]]]:
         """Choose a spawn account, or describe why no account is ready."""
@@ -3785,6 +3923,7 @@ class Bridge:
                 interrupted_session = binding.get("session_id")
             finally:
                 frame.pop("_fallback_account", None)
+                self._update_usage_panel()
 
     @staticmethod
     def _account_features(config: Path) -> tuple[set[str], set[str], bool]:
@@ -4081,6 +4220,7 @@ class Bridge:
                 self.listings.pop(listing_key)
         self._save_state()
         self.clear_usage()
+        self._update_usage_panel()
         self._spawn(self.refresh_usage())
         log(f"account switch: {previous} -> {name} ({config_dir})")
         outcome = (f"Released {released} session(s). " if released is not None
@@ -6798,7 +6938,19 @@ class Bridge:
                 await ws.send(json.dumps(frame))
 
         send_task = asyncio.create_task(sender())
+        self._usage_panel_sent = None
+        panel_task = None
+
+        def panel_selection() -> tuple[str, str] | None:
+            try:
+                return self._usage_panel_account()
+            except Exception as error:
+                log(f"usage panel selection failed: {error!r}")
+                return None
+
         try:
+            if panel_selection() is not None:
+                panel_task = asyncio.create_task(self._watch_usage_panel())
             async for raw in ws:
                 try:
                     frame = json.loads(raw)
@@ -6812,7 +6964,13 @@ class Bridge:
                 elif kind in ("inbound_update", "inbound_delete"):
                     self.handle_inbound_control(frame)
                 elif kind == "usage_refresh":
-                    asyncio.create_task(self.refresh_usage())
+                    selection = panel_selection()
+                    if selection is not None and selection[0] != self.account:
+                        self._update_usage_panel()
+                        self._request_panel_refresh(selection[0])
+                        self._request_panel_refresh(self.account)
+                    else:
+                        asyncio.create_task(self.refresh_usage())
                 elif kind == "history_response":
                     self.handle_history_response(frame)
                 elif kind == "schedule_response":
@@ -6827,6 +6985,8 @@ class Bridge:
                     )
         finally:
             send_task.cancel()
+            if panel_task is not None:
+                panel_task.cancel()
 
 
 def _image_mime(data: bytes) -> str | None:
