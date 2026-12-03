@@ -17,6 +17,15 @@ assert SPEC.loader
 SPEC.loader.exec_module(bridge)
 
 
+def setUpModule():
+    environment = patch.dict(bridge.os.environ)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
+    for name in ("CLAUDE_FALLBACK", "CLAUDE_ACCOUNT_CAPS", "CODEX_FALLBACK",
+                 "CODEX_ACCOUNT_CAPS", "CODEX_SESSION_CARRY"):
+        bridge.os.environ.pop(name, None)
+
+
 class RosterPromptTests(unittest.TestCase):
     def setUp(self):
         self.frame = {
@@ -1611,6 +1620,7 @@ def make_account_bridge(tmp, raw_accounts, logged_in=("a", "b"), bindings=None):
             (home / "auth.json").write_text('{"auth_mode": "chatgpt"}')
     instance.account = next(iter(instance.accounts))
     instance.account_epoch = 0
+    instance.last_usage_frame = None
     instance.agent_id = "codex-cli"
     instance.state_file = Path(tmp) / "state.json"
     instance.bindings = bindings if bindings is not None else {}
@@ -3292,6 +3302,262 @@ class ScheduleGetAndMultiAskTests(unittest.TestCase):
 
 
 class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_usage_panel_follows_bridge_caps_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_ACCOUNT_CAPS": "work:90", "CODEX_SESSION_CARRY": "0"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance._request_panel_refresh = Mock()
+            reset = time.time() + 60
+            primary = {"windows": [{"key": "primary", "window_minutes": 300,
+                                     "used_percent": 94, "resets_at": reset}],
+                       "captured_at": reset - 60, "availability": "available"}
+            instance.last_usage_frame = primary
+            instance.fallback_usage["work"] = primary
+            instance.fallback_usage["personal"] = {"availability": "available", "windows": []}
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work (usage shown; new chats on personal)")
+            self.assertEqual(frame["windows"], primary["windows"])
+            instance._update_usage_panel()
+            instance.send.assert_called_once()
+            self.assertEqual(instance._request_panel_refresh.call_count, 2)
+
+            fallback = {"availability": "available",
+                        "windows": [{"key": "five_hour", "used_percent": 20}]}
+            instance.fallback_usage["personal"] = fallback
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "personal (new chats: work capped)")
+            self.assertEqual(frame["windows"], fallback["windows"])
+            self.assertIsNone(frame["plan"])
+            self.assertIsNone(frame["credits"])
+            with patch.object(bridge.time, "time", return_value=reset + 1):
+                instance._update_usage_panel()
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+            self.assertEqual(instance.send.call_count, 3)
+            self.assertEqual([call.args for call in instance._request_panel_refresh.call_args_list],
+                             [("personal",), ("personal",), ("work",)])
+
+    async def test_usage_panel_returns_to_primary_after_provisional_limit(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.last_usage_frame = None
+            instance.fallback_usage["personal"] = {
+                "availability": "available", "windows": [{"key": "five_hour", "used_percent": 20}],
+            }
+            instance.refresh_usage = AsyncMock()
+            reset = time.time() + 60
+            instance.fallback_limits["work"] = (reset, False)
+            instance._update_usage_panel()
+            await instance._usage_panel_refreshes["personal"]
+            self.assertTrue(instance.send.call_args.args[0]["account"].startswith("personal"))
+
+            with patch.object(bridge.time, "time", return_value=reset + 1):
+                instance._update_usage_panel()
+                await instance._usage_panel_refreshes["work"]
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work")
+            self.assertEqual(frame["availability"], "unavailable")
+            self.assertEqual(frame["windows"], [])
+            self.assertEqual(instance.refresh_usage.await_args_list[-1].kwargs, {})
+
+    async def test_usage_panel_retains_numbers_and_retries_after_missing_fallback_usage(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            windows = [{"key": "five_hour", "used_percent": 98}]
+            captured_at = int(time.time()) - 30
+            instance.last_usage_frame = {"availability": "available", "windows": windows,
+                                         "captured_at": captured_at}
+            instance.fallback_limits["work"] = (int(time.time()) + 300, True)
+            refresh = patch.object(bridge, "read_codex_usage", return_value=None)
+            with refresh as query:
+                instance._update_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+                with patch.object(bridge.asyncio, "sleep", side_effect=[None, asyncio.CancelledError]):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await instance._watch_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+            self.assertEqual(query.call_count, 2)
+            instance.send.assert_called_once()
+            frame = instance.send.call_args.args[0]
+            self.assertTrue(frame["account"].startswith("work"))
+            self.assertIn("personal", frame["account"])
+            self.assertEqual(frame["windows"], windows)
+            self.assertEqual(frame["captured_at"], captured_at)
+
+            instance.last_usage_frame = {**instance.last_usage_frame, "captured_at": captured_at + 1}
+            instance._request_panel_refresh = Mock()
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertEqual(instance.send.call_args.args[0]["captured_at"], captured_at + 1)
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
+
+    def test_usage_panel_reconnect_replaces_old_fallback_frame(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance._request_panel_refresh = Mock()
+            instance.last_usage_frame = None
+            reset = int(time.time()) + 60
+            instance.fallback_limits["work"] = (reset, True)
+            instance.fallback_usage["personal"] = {
+                "availability": "available",
+                "windows": [{"key": "five_hour", "used_percent": 42}],
+            }
+            instance._update_usage_panel()
+            self.assertTrue(instance.send.call_args.args[0]["account"].startswith("personal"))
+
+            for limited in (False, True):
+                with self.subTest(limited=limited):
+                    instance._usage_panel_sent = None
+                    instance.send.reset_mock()
+                    instance._request_panel_refresh.reset_mock()
+                    instance.fallback_limits.clear()
+                    if limited:
+                        instance.fallback_limits.update({"work": (reset, True), "personal": (reset, True)})
+                    instance._update_usage_panel()
+                    frames = [call.args[0] for call in instance.send.call_args_list]
+                    self.assertEqual(len(frames), 2 if limited else 1)
+                    self.assertTrue(all(frame["account"] == "work" and not frame["windows"]
+                                        for frame in frames))
+                    self.assertEqual(frames[0]["availability"], "unavailable")
+                    if limited:
+                        self.assertEqual(frames[1]["limited_until"], reset)
+                    instance._request_panel_refresh.assert_called_once_with("work")
+
+            with self.subTest(primary_has_windows=True):
+                windows = [{"key": "five_hour", "used_percent": 15}]
+                instance.last_usage_frame = {"availability": "available", "windows": windows}
+                instance._usage_panel_sent = None
+                instance.fallback_limits.clear()
+                instance.send.reset_mock()
+                instance._update_usage_panel()
+                instance.send.assert_called_once()
+                frame = instance.send.call_args.args[0]
+                self.assertEqual(frame["account"], "work")
+                self.assertEqual(frame["windows"], windows)
+
+    async def test_empty_primary_refresh_does_not_request_a_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.last_usage_frame = None
+            instance._usage_panel_sent = None
+            instance._request_panel_refresh = Mock()
+            with patch.object(bridge, "read_codex_usage", return_value=None):
+                await instance.refresh_usage()
+            instance.send.assert_called_once()
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+            instance._request_panel_refresh.assert_not_called()
+
+    def test_usage_panel_keeps_countdown_for_limited_primary_without_windows(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.last_usage_frame = None
+            reset = int(time.time()) + 60
+            instance.fallback_limits.update({"work": (reset, True), "personal": (reset, True)})
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work")
+            self.assertEqual(frame["availability"], "available")
+            self.assertEqual(frame["limited_until"], reset)
+            self.assertEqual(frame["windows"], [])
+
+    async def test_usage_panel_preserves_legacy_frame_when_fallback_is_off(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "0"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            snapshot = {"availability": "available", "windows": [{"used_percent": 10}],
+                        "captured_at": time.time(), "provider": "codex"}
+            with patch.object(bridge, "read_codex_usage", return_value=snapshot):
+                await instance.refresh_usage()
+            instance.send.assert_called_once_with({
+                **snapshot, "type": "usage_update", "agent_id": instance.agent_id, "account": "work",
+            })
+
+    async def test_hub_usage_refresh_replies_to_identical_snapshots_without_startup_blank(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.last_usage_frame = None
+            instance.outbox = asyncio.Queue()
+            updated = asyncio.Event()
+            instance.send.side_effect = lambda _frame: updated.set()
+
+            class Ws:
+                async def __aiter__(self):
+                    for _ in range(2):
+                        updated.clear()
+                        yield json.dumps({"type": "usage_refresh", "agent_id": instance.agent_id})
+                        await asyncio.wait_for(updated.wait(), timeout=2)
+
+            snapshot = {"availability": "available", "windows": [{"used_percent": 10}],
+                        "captured_at": time.time(), "provider": "codex"}
+            with patch.object(bridge, "read_codex_usage", return_value=None) as read:
+                await instance.refresh_usage()
+                instance.send.assert_not_called()
+                read.return_value = snapshot
+                await instance._pump(Ws())
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertTrue(all(call.args[0]["account"] == "work" for call in instance.send.call_args_list))
+
+    def test_usage_panel_label_leaves_room_for_fallback_reason(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_ACCOUNT_CAPS": "work:90", "CODEX_SESSION_CARRY": "0"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            primary, fallback = "work" * 20, "personal" * 12
+            instance.accounts = {primary: Path(tmp) / "work", fallback: Path(tmp) / "personal"}
+            instance.account = primary
+            instance.fallback_limits[primary] = (time.time() + 60, True)
+            selected, label = instance._usage_panel_account()
+            self.assertEqual(selected, fallback)
+            self.assertLessEqual(len(label), 64)
+            self.assertTrue(label.endswith(" limited)"))
+
+    async def test_usage_panel_refresh_from_old_epoch_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.fallback_limits["work"] = (time.time() + 60, True)
+            started, finish = asyncio.Event(), asyncio.Event()
+            snapshot = {"windows": [{"key": "primary", "used_percent": 20}]}
+
+            async def scan(*_args):
+                started.set()
+                await finish.wait()
+                return snapshot
+
+            with patch.object(bridge.asyncio, "to_thread", side_effect=scan):
+                instance._update_usage_panel()
+                await started.wait()
+                pending = instance._usage_panel_refreshes["personal"]
+                instance.account_epoch += 1
+                instance._request_panel_refresh = Mock()
+                instance.send.reset_mock()
+                finish.set()
+                await pending
+            self.assertEqual(instance.fallback_usage["personal"]["windows"], snapshot["windows"])
+            instance.send.assert_not_called()
+            instance._request_panel_refresh.assert_called_once_with("personal")
+
+    async def test_usage_panel_scans_pinned_account_without_displacing_primary(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_ACCOUNT_CAPS": "work:90", "CODEX_SESSION_CARRY": "0"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.bindings["pinned"] = {"account": "personal"}
+            instance.last_usage_frame = {"availability": "available", "windows": [{"used_percent": 10}]}
+            instance._update_usage_panel()
+            snapshot = {"windows": [{"key": "primary", "used_percent": 10}]}
+            with patch.object(bridge, "read_codex_usage", return_value=snapshot) as scan:
+                await instance.refresh_usage(panel_account="personal")
+            scan.assert_called_once_with(None, instance.sessions_dir_for("personal"))
+            self.assertEqual(instance.fallback_usage["personal"]["windows"], snapshot["windows"])
+            instance.send.assert_called_once()
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+
     async def test_switch_here_defers_copy_until_turn_start(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}

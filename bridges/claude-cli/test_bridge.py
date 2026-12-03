@@ -23,6 +23,12 @@ _TMP = None
 
 
 def setUpModule():
+    environment = patch.dict(bridge.os.environ)
+    environment.start()
+    unittest.addModuleCleanup(environment.stop)
+    for name in ("CLAUDE_FALLBACK", "CLAUDE_ACCOUNT_CAPS", "CODEX_FALLBACK",
+                 "CODEX_ACCOUNT_CAPS", "CODEX_SESSION_CARRY"):
+        bridge.os.environ.pop(name, None)
     # Every run_claude stages into a per-bridge attachments root; keep the
     # suite's under one dir so a test run leaves nothing in the real tempdir.
     global _TMP
@@ -7804,6 +7810,303 @@ class LimitDeferTests(unittest.TestCase):
 
 
 class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_usage_panel_follows_bridge_caps_and_reset(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1", "CLAUDE_ACCOUNT_CAPS": "work:90"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance._request_panel_refresh = Mock()
+            reset = time.time() + 60
+            primary = {"windows": [{"key": "five_hour", "window_minutes": 300,
+                                     "used_percent": 94, "resets_at": reset}],
+                       "captured_at": reset - 60, "availability": "available"}
+            instance.last_usage_frame = primary
+            instance.fallback_usage["work"] = primary
+            instance.fallback_usage["personal"] = {"availability": "available", "windows": []}
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work (usage shown; using personal)")
+            self.assertEqual(frame["windows"], primary["windows"])
+            instance._update_usage_panel()
+            instance.send.assert_called_once()
+            self.assertEqual(instance._request_panel_refresh.call_count, 2)
+
+            fallback = {"availability": "available",
+                        "windows": [{"key": "five_hour", "used_percent": 20}]}
+            instance.fallback_usage["personal"] = fallback
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "personal (fallback: work capped)")
+            self.assertEqual(frame["windows"], fallback["windows"])
+            self.assertIsNone(frame["plan"])
+            self.assertIsNone(frame["credits"])
+            with patch.object(bridge.time, "time", return_value=reset + 1):
+                instance._update_usage_panel()
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+            self.assertEqual(instance.send.call_count, 3)
+            self.assertEqual([call.args for call in instance._request_panel_refresh.call_args_list],
+                             [("personal",), ("personal",), ("work",)])
+
+    async def test_usage_panel_returns_to_primary_after_provisional_limit(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.last_usage_frame = None
+            instance.fallback_usage["personal"] = {
+                "availability": "available", "windows": [{"key": "five_hour", "used_percent": 20}],
+            }
+            instance.refresh_usage = AsyncMock()
+            reset = time.time() + 60
+            instance.fallback_limits["work"] = (reset, False)
+            instance._update_usage_panel()
+            await instance._usage_panel_refreshes["personal"]
+            self.assertTrue(instance.send.call_args.args[0]["account"].startswith("personal"))
+
+            with patch.object(bridge.time, "time", return_value=reset + 1):
+                instance._update_usage_panel()
+                await instance._usage_panel_refreshes["work"]
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work")
+            self.assertEqual(frame["availability"], "unavailable")
+            self.assertEqual(frame["windows"], [])
+            self.assertEqual(instance.refresh_usage.await_args_list[-1].kwargs, {})
+
+    async def test_usage_panel_retains_numbers_and_retries_after_missing_fallback_usage(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CLAUDE_FALLBACK": "1"}
+        ):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            windows = [{"key": "five_hour", "used_percent": 98}]
+            captured_at = int(time.time()) - 30
+            instance.last_usage_frame = {"availability": "available", "windows": windows,
+                                         "captured_at": captured_at}
+            instance.fallback_limits["work"] = (int(time.time()) + 300, True)
+            proc = Mock(returncode=1, communicate=AsyncMock(return_value=(b"", b"failed")))
+            refresh = patch.object(bridge.asyncio, "create_subprocess_exec", return_value=proc)
+            with refresh as query:
+                instance._update_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+                with patch.object(bridge.asyncio, "sleep", side_effect=[None, asyncio.CancelledError]):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await instance._watch_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+            self.assertEqual(query.call_count, 2)
+            instance.send.assert_called_once()
+            frame = instance.send.call_args.args[0]
+            self.assertTrue(frame["account"].startswith("work"))
+            self.assertIn("personal", frame["account"])
+            self.assertEqual(frame["windows"], windows)
+            self.assertEqual(frame["captured_at"], captured_at)
+
+            instance.last_usage_frame = {**instance.last_usage_frame, "captured_at": captured_at + 1}
+            instance._request_panel_refresh = Mock()
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertEqual(instance.send.call_args.args[0]["captured_at"], captured_at + 1)
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
+
+    def test_usage_panel_sends_clear_after_primary_limit_without_windows(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            reset = int(time.time()) + 60
+            instance.last_usage_frame = {"availability": "available", "windows": [], "limited_until": reset}
+            instance.fallback_usage["work"] = instance.last_usage_frame
+            instance.fallback_limits["personal"] = (reset, True)
+            instance._update_usage_panel()
+            self.assertEqual(instance.send.call_args.args[0]["limited_until"], reset)
+            instance.clear_expired_limit(successful_turn=True)
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertEqual(frame["account"], "work")
+            self.assertEqual(frame["availability"], "available")
+            self.assertNotIn("limited_until", frame)
+
+    def test_usage_panel_reconnect_replaces_old_fallback_frame(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CLAUDE_FALLBACK": "1"}
+        ):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance._request_panel_refresh = Mock()
+            instance.last_usage_frame = None
+            reset = int(time.time()) + 60
+            instance.fallback_limits["work"] = (reset, True)
+            instance.fallback_usage["personal"] = {
+                "availability": "available",
+                "windows": [{"key": "five_hour", "used_percent": 42}],
+            }
+            instance._update_usage_panel()
+            self.assertTrue(instance.send.call_args.args[0]["account"].startswith("personal"))
+
+            for limited in (False, True):
+                with self.subTest(limited=limited):
+                    instance._usage_panel_sent = None
+                    instance.send.reset_mock()
+                    instance._request_panel_refresh.reset_mock()
+                    instance.fallback_limits.clear()
+                    if limited:
+                        instance.fallback_limits.update({"work": (reset, True), "personal": (reset, True)})
+                    instance._update_usage_panel()
+                    frames = [call.args[0] for call in instance.send.call_args_list]
+                    self.assertEqual(len(frames), 2 if limited else 1)
+                    self.assertTrue(all(frame["account"] == "work" and not frame["windows"]
+                                        for frame in frames))
+                    self.assertEqual(frames[0]["availability"], "unavailable")
+                    if limited:
+                        self.assertEqual(frames[1]["limited_until"], reset)
+                    instance._request_panel_refresh.assert_called_once_with("work")
+
+            with self.subTest(primary_has_windows=True):
+                windows = [{"key": "five_hour", "used_percent": 15}]
+                instance.last_usage_frame = {"availability": "available", "windows": windows}
+                instance._usage_panel_sent = None
+                instance.fallback_limits.clear()
+                instance.send.reset_mock()
+                instance._update_usage_panel()
+                instance.send.assert_called_once()
+                frame = instance.send.call_args.args[0]
+                self.assertEqual(frame["account"], "work")
+                self.assertEqual(frame["windows"], windows)
+
+    async def test_empty_primary_refresh_does_not_request_a_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CLAUDE_FALLBACK": "1"}
+        ):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.last_usage_frame = None
+            instance._usage_panel_sent = None
+            instance._request_panel_refresh = Mock()
+            proc = Mock(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+            with patch.object(bridge.asyncio, "create_subprocess_exec", return_value=proc):
+                await instance.refresh_usage()
+            instance.send.assert_called_once()
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+            instance._request_panel_refresh.assert_not_called()
+
+    def test_usage_panel_keeps_countdown_for_limited_primary_without_windows(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.last_usage_frame = None
+            reset = int(time.time()) + 60
+            instance.fallback_limits.update({"work": (reset, True), "personal": (reset, True)})
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "work")
+            self.assertEqual(frame["availability"], "available")
+            self.assertEqual(frame["limited_until"], reset)
+            self.assertEqual(frame["windows"], [])
+
+    async def test_hub_usage_refresh_checks_fallback_and_primary(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.outbox = asyncio.Queue()
+            instance.fallback_limits["work"] = (time.time() + 60, True)
+            refreshed = asyncio.Event()
+            accounts = []
+
+            async def refresh(*, panel_account=None):
+                accounts.append(panel_account or "work")
+                if len(accounts) == 2:
+                    refreshed.set()
+
+            instance.refresh_usage = AsyncMock(side_effect=refresh)
+
+            class Ws:
+                async def __aiter__(self):
+                    yield json.dumps({"type": "usage_refresh", "agent_id": instance.agent_id})
+                    await asyncio.wait_for(refreshed.wait(), timeout=2)
+
+            await instance._pump(Ws())
+            self.assertCountEqual(accounts, ["work", "personal"])
+
+    async def test_usage_panel_preserves_legacy_frame_when_fallback_is_off(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CLAUDE_FALLBACK": "0"}
+        ):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.capture_usage({"rate_limit_info": {"status": "allowed",
+                "unifiedWindows": {"five_hour": {"utilization": 0.6}}}}, "work")
+            instance.send.assert_called_once_with(instance.last_usage_frame)
+            self.assertEqual(instance.last_usage_frame["account"], "work")
+
+    async def test_hub_usage_refresh_replies_to_identical_snapshots_without_startup_blank(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CLAUDE_FALLBACK": "1"}
+        ):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.last_usage_frame = None
+            instance.outbox = asyncio.Queue()
+            updated = asyncio.Event()
+            instance.send.side_effect = lambda _frame: updated.set()
+
+            class Ws:
+                async def __aiter__(self):
+                    for _ in range(2):
+                        updated.clear()
+                        yield json.dumps({"type": "usage_refresh", "agent_id": instance.agent_id})
+                        await asyncio.wait_for(updated.wait(), timeout=2)
+
+            parsed = Mock(return_value=None)
+            proc = Mock(returncode=0, communicate=AsyncMock(return_value=(b"usage", b"")))
+            with patch.object(bridge.asyncio, "create_subprocess_exec", return_value=proc), \
+                    patch.object(bridge, "parse_subscription_usage", parsed):
+                await instance.refresh_usage()
+                instance.send.assert_not_called()
+                parsed.return_value = [{"key": "five_hour", "used_percent": 10}]
+                await instance._pump(Ws())
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertTrue(all(call.args[0]["account"] == "work" for call in instance.send.call_args_list))
+
+    def test_usage_panel_label_leaves_room_for_fallback_reason(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1", "CLAUDE_ACCOUNT_CAPS": "work:90"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            primary, fallback = "work" * 20, "personal" * 12
+            instance.accounts = {primary: Path(tmp) / "work", fallback: Path(tmp) / "personal"}
+            instance.account = primary
+            instance.fallback_limits[primary] = (time.time() + 60, True)
+            selected, label = instance._usage_panel_account()
+            self.assertEqual(selected, fallback)
+            self.assertLessEqual(len(label), 64)
+            self.assertTrue(label.endswith(" limited)"))
+
+    async def test_usage_panel_keeps_primary_after_pinned_capture(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1", "CLAUDE_ACCOUNT_CAPS": "work:90"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.bindings["pinned"] = {"account": "personal", "fallback": ["personal"]}
+            instance.capture_usage({"rate_limit_info": {"status": "allowed",
+                "unifiedWindows": {"five_hour": {"utilization": 0.6}}}}, "personal")
+            self.assertEqual(instance.fallback_usage["personal"]["windows"][0]["used_percent"], 60)
+            self.assertEqual(instance.send.call_args.args[0]["account"], "work")
+
+    async def test_stale_panel_refresh_caches_queried_account_without_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1", "CLAUDE_ACCOUNT_CAPS": "work:90"}):
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.claude_bin = "claude"
+            started, finish = asyncio.Event(), asyncio.Event()
+
+            async def communicate():
+                started.set()
+                await finish.wait()
+                return b"usage", b""
+
+            proc = Mock(returncode=0, communicate=communicate)
+            windows = [{"used_percent": 25}]
+            with patch.object(bridge.asyncio, "create_subprocess_exec", return_value=proc) as spawn, \
+                    patch.object(bridge, "parse_subscription_usage", return_value=windows):
+                instance.fallback_limits["work"] = (time.time() + 60, True)
+                instance._update_usage_panel()
+                await started.wait()
+                instance._update_usage_panel()
+                spawn.assert_called_once()
+                self.assertEqual(spawn.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"],
+                                 str(instance.accounts["personal"]))
+                pending = instance._usage_panel_refreshes["personal"]
+                instance.account_epoch += 1
+                instance.fallback_limits.clear()
+                instance._update_usage_panel()
+                instance.send.reset_mock()
+                finish.set()
+                await pending
+            self.assertEqual(instance.fallback_usage["personal"]["windows"], windows)
+            instance.send.assert_not_called()
+
     async def test_switch_here_defers_copy_until_turn_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             instance = ClaudeAccountTests()._bridge(tmp)

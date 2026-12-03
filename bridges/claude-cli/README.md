@@ -344,6 +344,12 @@ Without `CLAUDE_ACCOUNTS`, behavior stays single-account at
 
 ### Fallback
 
+With bridge-wide fallback enabled, the usage panel follows the account selected
+for unpinned threads using the bridge defaults. Its label explains the move.
+Thread pins and thread-level fallback overrides do not choose the panel account.
+If the selected account has no usage data yet, the panel keeps the last known
+numbers labelled with their source account while it refreshes.
+
 Enable the bridge default with `CLAUDE_FALLBACK=1`. The selected
 account is tried first, then the remaining configured accounts in order.
 Use `/fallback work,personal --here` for a thread-specific order, and
