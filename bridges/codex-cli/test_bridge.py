@@ -3315,26 +3315,35 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_usage["personal"] = {"availability": "available", "windows": []}
             instance._update_usage_panel()
             frame = instance.send.call_args.args[0]
-            self.assertEqual(frame["account"], "personal (new chats: work capped)")
-            self.assertEqual(frame["availability"], "unavailable")
-            self.assertEqual(frame["windows"], [])
-            self.assertIsNone(frame["plan"])
-            self.assertIsNone(frame["credits"])
+            self.assertEqual(frame["account"], "work (usage shown; new chats on personal)")
+            self.assertEqual(frame["windows"], primary["windows"])
             instance._update_usage_panel()
             instance.send.assert_called_once()
-            instance._request_panel_refresh.assert_called_once_with("personal")
+            self.assertEqual(instance._request_panel_refresh.call_count, 2)
 
+            fallback = {"availability": "available",
+                        "windows": [{"key": "five_hour", "used_percent": 20}]}
+            instance.fallback_usage["personal"] = fallback
+            instance._update_usage_panel()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual(frame["account"], "personal (new chats: work capped)")
+            self.assertEqual(frame["windows"], fallback["windows"])
+            self.assertIsNone(frame["plan"])
+            self.assertIsNone(frame["credits"])
             with patch.object(bridge.time, "time", return_value=reset + 1):
                 instance._update_usage_panel()
             self.assertEqual(instance.send.call_args.args[0]["account"], "work")
-            self.assertEqual(instance.send.call_count, 2)
+            self.assertEqual(instance.send.call_count, 3)
             self.assertEqual([call.args for call in instance._request_panel_refresh.call_args_list],
-                             [("personal",), ("work",)])
+                             [("personal",), ("personal",), ("work",)])
 
     async def test_usage_panel_returns_to_primary_after_provisional_limit(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
             instance.last_usage_frame = None
+            instance.fallback_usage["personal"] = {
+                "availability": "available", "windows": [{"key": "five_hour", "used_percent": 20}],
+            }
             instance.refresh_usage = AsyncMock()
             reset = time.time() + 60
             instance.fallback_limits["work"] = (reset, False)
@@ -3350,6 +3359,40 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(frame["availability"], "unavailable")
             self.assertEqual(frame["windows"], [])
             self.assertEqual(instance.refresh_usage.await_args_list[-1].kwargs, {})
+
+    async def test_usage_panel_retains_numbers_and_retries_after_missing_fallback_usage(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            windows = [{"key": "five_hour", "used_percent": 98}]
+            captured_at = int(time.time()) - 30
+            instance.last_usage_frame = {"availability": "available", "windows": windows,
+                                         "captured_at": captured_at}
+            instance.fallback_limits["work"] = (int(time.time()) + 300, True)
+            refresh = patch.object(bridge, "read_codex_usage", return_value=None)
+            with refresh as query:
+                instance._update_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+                with patch.object(bridge.asyncio, "sleep", side_effect=[None, asyncio.CancelledError]):
+                    with self.assertRaises(asyncio.CancelledError):
+                        await instance._watch_usage_panel()
+                await instance._usage_panel_refreshes["personal"]
+            self.assertEqual(query.call_count, 2)
+            instance.send.assert_called_once()
+            frame = instance.send.call_args.args[0]
+            self.assertTrue(frame["account"].startswith("work"))
+            self.assertIn("personal", frame["account"])
+            self.assertEqual(frame["windows"], windows)
+            self.assertEqual(frame["captured_at"], captured_at)
+
+            instance.last_usage_frame = {**instance.last_usage_frame, "captured_at": captured_at + 1}
+            instance._request_panel_refresh = Mock()
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
+            self.assertEqual(instance.send.call_args.args[0]["captured_at"], captured_at + 1)
+            instance._update_usage_panel(force=True)
+            self.assertEqual(instance.send.call_count, 2)
 
     def test_usage_panel_reconnect_replaces_old_fallback_frame(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(

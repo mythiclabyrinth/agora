@@ -1780,13 +1780,28 @@ class Bridge:
         if primary:
             if not allow_primary and not returning:
                 return True
-            current = primary_snapshot or getattr(self, "last_usage_frame", None) or {}
+            primary_usage = primary_snapshot or getattr(self, "last_usage_frame", None) or {}
             # A bridge-wide switch blanks old data. Only recovery within the
             # same epoch may select a newer cached snapshot for the primary.
-            if not returning or cached.get("captured_at", 0) <= current.get(
+            if not returning or cached.get("captured_at", 0) <= primary_usage.get(
                 "captured_at", getattr(self, "_usage_blank_at", 0)
             ):
-                cached = current
+                cached = primary_usage
+        shown_account = account
+        missing_fallback_usage = not primary and not cached.get("windows")
+        if missing_fallback_usage:
+            # A refresh can fail or an account can have no sessions yet.
+            # Keep real usage visible while waiting for the selected account.
+            self._request_panel_refresh(account)
+            cached = getattr(self, "last_usage_frame", None) or {}
+            shown_account = self.account
+            if not cached.get("windows"):
+                last_good = getattr(self, "_usage_panel_last_good", None)
+                if not last_good or last_good[0] != epoch:
+                    return True
+                _, shown_account, cached = last_good
+            using = "using" if self.session_carry_enabled else "new chats on"
+            label = f"{shown_account[:16]} (usage shown; {using} {account[:16]})"
         visible = {
             # The hub preserves omitted metadata. Explicit nulls clear
             # another account's plan or credit balance when none is known.
@@ -1795,7 +1810,7 @@ class Bridge:
             **cached, "type": "usage_update", "agent_id": self.agent_id,
             "provider": "codex", "account": label,
         }
-        reset = self._known_limit_reset(account)
+        reset = self._known_limit_reset(shown_account)
         if reset != visible.get("limited_until") or reset <= time.time():
             visible.pop("limited_window", None)
         if reset > time.time():
@@ -1805,6 +1820,9 @@ class Bridge:
         if not visible["windows"]:
             if primary and "limited_until" in visible:
                 visible["availability"] = "available"
+            elif (primary and previous is not None and previous[:2] == (epoch, account)
+                  and "limited_until" in previous[2]):
+                visible["availability"] = "available"
             elif primary and not returning:
                 return True
             else:
@@ -1812,19 +1830,22 @@ class Bridge:
                 visible.pop("limited_until", None)
                 visible.pop("limited_window", None)
         fingerprint = {key: value for key, value in visible.items() if key != "captured_at"}
-        current = (epoch, account, fingerprint)
-        if force or previous != current:
+        captured_at = cached.get("captured_at")
+        published = (epoch, account, fingerprint, captured_at)
+        if (returning and primary_snapshot is None) or (
+            not primary and not missing_fallback_usage and (previous is None or previous[:2] != published[:2])
+        ):
+            self._request_panel_refresh(account)
+        if previous != published or (force and not missing_fallback_usage):
             if returning and not visible["windows"] and "limited_until" in visible:
                 # An empty limited frame inherits the hub's previous windows.
                 # Clear the fallback snapshot before showing the primary limit.
                 self.send({key: value for key, value in {**visible, "availability": "unavailable"}.items()
                            if key not in ("limited_until", "limited_window")})
             self.send(visible)
-            self._usage_panel_sent = current
-        if (returning and primary_snapshot is None) or (
-            not primary and (previous is None or previous[:2] != current[:2])
-        ):
-            self._request_panel_refresh(account)
+            self._usage_panel_sent = published
+            if visible["windows"] and not missing_fallback_usage:
+                self._usage_panel_last_good = (epoch, shown_account, cached)
         return True
 
     def _request_panel_refresh(self, account: str) -> None:
@@ -3070,7 +3091,6 @@ class Bridge:
                 binding["fallback"] = requested
             self.bindings[key] = binding
             self._save_state()
-            self._update_usage_panel()
             return self._cmd_fallback(key, "")
         return "Usage: /fallback [on|off|a,b] --here | /fallback cap <account> <pct|reset>"
 
