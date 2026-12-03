@@ -762,6 +762,10 @@ class SessionPathOutsideAccount(OSError):
     """The source or destination journal is outside the configured session folder."""
 
 
+class SessionCarryRejected(OSError):
+    """The source journal or its artifacts cannot be copied safely."""
+
+
 class SourceJournalMissing(OSError):
     """The account being left has no journal for the bound session."""
 
@@ -1665,7 +1669,9 @@ class Bridge:
         bindings = raw.get("bindings") if raw.get("_v") == 2 else raw
         if isinstance(bindings, dict):
             for binding in bindings.values():
-                if isinstance(binding, dict) and binding.get("session_id") is None:
+                if not isinstance(binding, dict):
+                    continue
+                if binding.get("session_id") is None:
                     # Older state may contain a grant made before an ID existed.
                     # It cannot authorize a new process after restart.
                     binding.pop("session_allows", None)
@@ -1781,6 +1787,24 @@ class Bridge:
                     if replacement is not None:
                         binding[field] = replacement
                         changed = True
+            fallback = binding.get("fallback")
+            if isinstance(fallback, list):
+                names = []
+                for name in fallback:
+                    if not isinstance(name, str):
+                        continue
+                    resolved = name if name in self.accounts else self._account_alias_for_saved_path(name)
+                    if resolved is not None and resolved not in names:
+                        names.append(resolved)
+                if names:
+                    binding["fallback"] = names
+                    changed |= names != fallback
+                else:
+                    binding.pop("fallback")
+                    changed = True
+            elif "fallback" in binding and not isinstance(fallback, bool):
+                binding.pop("fallback")
+                changed = True
             if isinstance(binding, dict) and "session_account" in binding:
                 owner = binding["session_account"]
                 if not isinstance(owner, str) or owner not in self.accounts:
@@ -2863,6 +2887,8 @@ class Bridge:
             self._cancel_warm_timer(key)
             self._schedule_warm_timer(key, frame)
         changes_binding = cmd not in {"/fallback", "/switch"} or bool(rest.strip())
+        if cmd == "/fallback" and rest.lower().split(maxsplit=1)[:1] == ["cap"]:
+            changes_binding = False
         if cmd in REBINDING_COMMANDS and changes_binding:
             # Retire a held child *now*, not when the next message happens to
             # arrive. run_claude checks the same fingerprint, but that only runs
@@ -3457,7 +3483,9 @@ class Bridge:
                     if isinstance(window.get("used_percent"), (int, float)))
                 lines.append(f"{name} — caps: {limits or 'none'}; usage: {usage or 'unknown'}.")
             return "\n".join(lines)
-        if len(parts) == 3 and parts[0] == "cap" and parts[1] in self.accounts:
+        if len(parts) == 3 and parts[0] == "cap":
+            if parts[1] not in self.accounts:
+                return f"Unknown fallback account {parts[1]!r}."
             if parts[2] == "reset":
                 getattr(self, "fallback_cap_overrides", {}).pop(parts[1], None)
                 self._save_state()
@@ -3475,10 +3503,13 @@ class Bridge:
             requested = parts[0].split(",")
             if parts[0] in ("on", "off"):
                 binding["fallback"] = parts[0] == "on"
-            elif all(name in self.accounts for name in requested) and len(set(requested)) == len(requested):
-                binding["fallback"] = requested
             else:
-                return "Use a list of distinct configured account names."
+                for name in requested:
+                    if name not in self.accounts:
+                        return f"Unknown fallback account {name!r}."
+                if len(set(requested)) != len(requested):
+                    return "Use a list of distinct configured account names."
+                binding["fallback"] = requested
             self.bindings[key] = binding
             self._save_state()
             return self._cmd_fallback(key, "")
@@ -3783,7 +3814,7 @@ class Bridge:
             try:
                 await asyncio.to_thread(self._carry_session, session_id,
                                         self.accounts[source], self.accounts[target])
-            except (SourceJournalMissing, SessionPathOutsideAccount) as error:
+            except (SourceJournalMissing, SessionPathOutsideAccount, SessionCarryRejected) as error:
                 if self.bindings.get(key) is not current or binding.get("session_id") != session_id:
                     raise OSError("the thread binding changed during the session copy") from error
                 binding["session_id"] = None
@@ -3793,8 +3824,11 @@ class Bridge:
                 binding.pop("session_allows", None)
                 if self.bindings.get(key) is binding:
                     self._save_state()
-                reason = (f"the old one was not found on {source}" if isinstance(error, SourceJournalMissing)
-                          else "the old journal path is outside the configured session folder")
+                reason = str(error)
+                if isinstance(error, SourceJournalMissing):
+                    reason = f"the old one was not found on {source}"
+                elif isinstance(error, SessionPathOutsideAccount):
+                    reason = "the old journal path is outside the configured session folder"
                 self.post(frame, f"Starting a new session; {reason}.")
                 return
         source_features, target_features = await asyncio.gather(
@@ -3809,6 +3843,15 @@ class Bridge:
         missing = source_features[0] - target_features[0]
         if missing:
             notice += f" {target} is missing MCP servers: {', '.join(sorted(missing))}."
+        for account, plugins in (
+            (target, source_features[1] - target_features[1]),
+            (source, target_features[1] - source_features[1]),
+        ):
+            if plugins:
+                notice += f" {account} is missing enabled plugins: {', '.join(sorted(plugins))}."
+        if source_features[2] != target_features[2]:
+            account = source if source_features[2] else target
+            notice += f" Only {account} has CLAUDE.md."
         self.post(frame, notice)
 
     @staticmethod
@@ -3824,8 +3867,12 @@ class Bridge:
         matches = list(source_root.glob(f"*/{session_id}.jsonl"))
         if not matches:
             raise SourceJournalMissing("source Claude session file was not found")
+        if shared:
+            if any(not journal.resolve().is_relative_to(source_real) for journal in matches):
+                raise SessionPathOutsideAccount("journal path leaves the session folder")
+            return
         if len(matches) != 1:
-            raise OSError("expected exactly one Claude session file")
+            raise SessionCarryRejected("expected exactly one Claude session file")
         journal = matches[0]
         destination = target_root / journal.relative_to(source_root)
         if (not journal.resolve().is_relative_to(source_real)
@@ -3833,20 +3880,21 @@ class Bridge:
             raise SessionPathOutsideAccount("journal path leaves the session folder")
         artifacts = journal.with_suffix("")
         if artifacts.is_symlink():
-            raise OSError("session artifacts must not be symbolic links")
+            raise SessionCarryRejected("session artifacts must not be symbolic links")
+        artifact_copies: list[tuple[Path, Path]] = []
         if artifacts.exists():
             for artifact in artifacts.rglob("*"):
                 if artifact.is_symlink() or not artifact.resolve().is_relative_to(source_real):
-                    raise OSError("session artifacts must not be symbolic links")
+                    raise SessionCarryRejected("session artifacts must not be symbolic links")
                 if artifact.is_file():
                     copied = target_root / artifact.relative_to(source_root)
                     if not copied.resolve().is_relative_to(target_real):
-                        raise OSError("artifact path leaves the account directory")
-                    if not shared:
-                        _carry_file(artifact, copied)
+                        raise SessionPathOutsideAccount("artifact path leaves the account directory")
+                    artifact_copies.append((artifact, copied))
         # Claude currently accepts the original session-owner record on resume.
-        if not shared:
-            _carry_file(journal, destination)
+        for artifact, copied in artifact_copies:
+            _carry_file(artifact, copied)
+        _carry_file(journal, destination)
 
     def _drop_bound_sessions(self) -> int:
         dropped = 0
@@ -3948,6 +3996,7 @@ class Bridge:
                 binding.pop("session_account", None)
             self.listings.pop(key, None)
             self._save_state()
+            log(f"account switch: {previous_account} -> {target} (this chat)")
             if carried and self.session_account(binding) == target:
                 next_turn = "Its session was kept."
             elif carried:
@@ -4021,6 +4070,7 @@ class Bridge:
         self._save_state()
         self.clear_usage()
         self._spawn(self.refresh_usage())
+        log(f"account switch: {previous} -> {name} ({config_dir})")
         outcome = (f"Released {released} session(s). " if released is not None
                    else "Following chats move their sessions on their next message. ")
         if released and self.history_enabled:
@@ -4541,7 +4591,7 @@ class Bridge:
     @staticmethod
     def _is_usage_limit_error(reply: str) -> bool:
         return bool(re.match(
-            r"^\(claude error\)\s*(?:you['’]ve hit your (?:[\w-]+ ){0,3}limit\b|usage limit (?:reached|exceeded)\b|Claude AI usage limit reached(?:\|[0-9]+)?\b)",
+            r"^\(claude error\)\s*(?:you['’]ve hit your (?:(?:5[- ]hour|five[- ]hour|weekly|session|usage(?: credit)?|opus|sonnet|fable|monthly spend) ){0,3}limit\b|usage limit (?:reached|exceeded)\b|Claude AI usage limit reached(?:\|[0-9]+)?\b)",
             reply, re.IGNORECASE))
 
     @staticmethod

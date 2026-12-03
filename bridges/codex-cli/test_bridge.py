@@ -3806,7 +3806,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                         instance.run_codex = AsyncMock(return_value=reply)
                         self.assertEqual(await instance._run_with_fallback("c1", frame, binding, "hello"), reply)
                         instance.run_codex.assert_awaited_once_with("c1", frame, binding, "hello")
-                    instance.run_codex = AsyncMock(side_effect=RuntimeError("timed out after 1800s"))
+                    instance.run_codex = AsyncMock(side_effect=bridge.CodexRunTimeout("timed out after 1800s"))
                     with self.assertRaisesRegex(RuntimeError, "timed out after 1800s"):
                         await instance._run_with_fallback("c1", frame, binding, "hello")
                     instance.run_codex.assert_awaited_once()
@@ -3871,9 +3871,14 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.stop_requested = set()
             instance.fallback_cap_blocks = {}
             instance.fallback_retry_after = {}
-            instance.run_codex = AsyncMock(side_effect=[
-                "(codex error) HTTP 503", "(codex error) HTTP 503", "(codex error) HTTP 503", "done",
-            ])
+            replies = iter(["(codex error) HTTP 503"] * 3 + ["done"])
+
+            async def run(_key, frame, _binding, _text):
+                reply = next(replies)
+                frame["_fallback_provider_error"] = instance._fallback_error(reply)
+                return reply
+
+            instance.run_codex = AsyncMock(side_effect=run)
             with patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock):
                 self.assertEqual(await instance._run_with_fallback(
                     "c1", {}, {"fallback": True}, " /compact"), "done")
@@ -3928,7 +3933,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
             warning.assert_called_once()
 
-    async def test_carry_reuses_shared_session_root_without_copying(self):
+    async def test_carry_reuses_shared_session_root_with_duplicate_rollouts(self):
         with tempfile.TemporaryDirectory() as tmp:
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
             instance.post = Mock()
@@ -3936,6 +3941,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             journal = shared / "2026/12/02/rollout-test-shared.jsonl"
             journal.parent.mkdir(parents=True)
             journal.write_bytes(b"history\n")
+            duplicate = journal.with_name("rollout-other-shared.jsonl")
+            duplicate.write_bytes(b"other history\n")
             for account in instance.accounts.values():
                 account.mkdir(exist_ok=True)
                 (account / "sessions").symlink_to(shared, target_is_directory=True)
@@ -3948,6 +3955,54 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(binding["session_id"], "shared")
             self.assertEqual(binding["session_account"], "personal")
             self.assertEqual(journal.read_bytes(), b"history\n")
+            self.assertEqual(duplicate.read_bytes(), b"other history\n")
+
+    def test_loaded_fallback_list_keeps_configured_accounts_and_remaps_by_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.state_file.write_text(json.dumps({
+                "_v": 2, "account": "work",
+                "account_paths": {"work": f"{tmp}/work", "removed": f"{tmp}/removed",
+                                  "old-personal": f"{tmp}/personal"},
+                "bindings": {
+                    "c1": {"fallback": ["work", "removed", "personal"]},
+                    "c2": {"fallback": ["old-personal", "work", "personal"]},
+                    "c3": {"fallback": ["removed", {}]},
+                    "c4": {"fallback": False},
+                },
+            }))
+            instance.bindings = instance._load_state()
+            self.assertTrue(instance._release_missing_pins())
+            self.assertEqual(instance.bindings["c1"]["fallback"], ["work", "personal"])
+            self.assertEqual(instance.bindings["c2"]["fallback"], ["personal", "work"])
+            self.assertNotIn("fallback", instance.bindings["c3"])
+            self.assertIs(instance.bindings["c4"]["fallback"], False)
+
+    async def test_duplicate_journals_release_session_without_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            binding = instance.bindings["c1"] = {"session_id": "shared", "session_account": "work"}
+            for relative in ('sessions/2026/12/02/rollout-first-shared.jsonl', 'sessions/2026/12/02/rollout-second-shared.jsonl'):
+                journal = instance.accounts["work"] / relative
+                journal.parent.mkdir(parents=True, exist_ok=True)
+                journal.write_text("history")
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertIsNone(binding["session_id"])
+            self.assertNotIn("session_account", binding)
+            self.assertIn("Starting a new session; expected exactly one", instance.post.call_args.args[1])
+
+    def test_newest_copy_does_not_treat_matching_samples_as_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            older = Path(tmp) / "older.jsonl"
+            newer = Path(tmp) / "newer.jsonl"
+            edge = b"x" * (64 * 1024)
+            older.write_bytes(edge + b"a" + edge + b"extra")
+            newer.write_bytes(edge + b"b" + edge)
+            copies = [{"journal_path": older, "mtime": 1}, {"journal_path": newer, "mtime": 2}]
+            self.assertIs(bridge._newest_session_copy(copies), copies[1])
 
     async def test_carry_releases_session_when_root_escapes_its_account(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3996,7 +4051,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_usage.update({name: snapshot for name in instance.accounts})
             instance.last_usage_frame = snapshot
             limit = "(codex error) Usage limit reached"
-            instance.run_codex = AsyncMock(return_value=limit)
+            async def run(_key, frame, _binding, _text):
+                frame["_fallback_provider_error"] = "limit"
+                return limit
+
+            instance.run_codex = AsyncMock(side_effect=run)
             frame = {"scheduled": True}
             with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not wait")):
                 reply = await instance._run_with_fallback("c1", frame, {"fallback": True}, "hello")
@@ -4014,7 +4073,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_cap_blocks = {}
             instance.post = Mock()
             limit = "(codex error) You've hit your usage limit"
-            instance.run_codex = AsyncMock(return_value=limit)
+            async def run(_key, frame, _binding, _text):
+                frame["_fallback_provider_error"] = "limit"
+                return limit
+
+            instance.run_codex = AsyncMock(side_effect=run)
             with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not wait")):
                 reply = await instance._run_with_fallback("c1", {}, {"fallback": True}, "hello")
                 self.assertIn("All accounts are capped or limited", reply)
@@ -4051,7 +4114,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.run_codex.assert_not_awaited()
             instance.post.assert_not_called()
 
-    async def test_nonretryable_first_turn_never_binds_failed_journal(self):
+    async def test_nonretryable_first_turn_never_binds_failed_journal_or_switches(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
             instance.stop_requested = set()
@@ -4076,26 +4139,41 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             calls = []
 
             async def spawn(*command, **kwargs):
-                calls.append(command)
+                calls.append(kwargs["env"]["CODEX_HOME"])
                 self.assertNotIn("resume", command)
 
                 async def events():
                     if len(calls) == 1:
                         yield b'{"type":"thread.started","thread_id":"sess-1"}\n'
                         yield b'{"type":"turn.failed","error":{"message":"Prompt is too long"}}\n'
+                    elif len(calls) in (2, 3):
+                        message = "401 Unauthorized" if len(calls) == 2 else "HTTP status: 503"
+                        yield (json.dumps({"type": "item.completed", "item": {
+                            "type": "error", "message": message,
+                        }}) + "\n").encode()
+                        yield b'{"type":"turn.completed"}\n'
+                    elif len(calls) == 4:
+                        return
                     else:
                         yield b'{"type":"thread.started","thread_id":"fresh"}\n'
                         yield b'{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
                         yield b'{"type":"turn.completed"}\n'
 
-                return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock())
+                return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock(),
+                            stderr=Mock(read=AsyncMock(return_value=b"401 Unauthorized")))
 
             with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
                 first = await instance._run_with_fallback("c1", {"channel_id": "c1"}, binding, "continue")
                 self.assertEqual(first, "(codex error) Prompt is too long")
                 self.assertIsNone(binding["session_id"])
+                for index, message in enumerate(("401 Unauthorized", "HTTP status: 503"), start=2):
+                    self.assertEqual(await instance._run_with_fallback(
+                        "c1", {"channel_id": "c1"}, binding, "continue"), f"(codex error) {message}")
+                    self.assertEqual(len(calls), index)
+                    self.assertFalse(instance.fallback_retry_after)
                 self.assertEqual(await instance._run_with_fallback(
                     "c1", {"channel_id": "c1"}, binding, "continue"), "done")
+            self.assertEqual(calls, [str(instance.accounts["work"])] * 4 + [str(instance.accounts["personal"])])
             self.assertEqual(binding["session_id"], "fresh")
 
     def test_recognizes_installed_cli_error_formats(self):
@@ -4119,7 +4197,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.stop_requested = set()
             instance.fallback_cap_blocks = {}
             instance.fallback_retry_after = {}
-            instance.run_codex = AsyncMock(side_effect=RuntimeError("timed out after 1800s"))
+            instance.run_codex = AsyncMock(side_effect=bridge.CodexRunTimeout("timed out after 1800s"))
             reply = await instance._run_with_fallback("c1", {}, {}, "hello")
             self.assertIn("timed out after 1800s", reply)
             instance.run_codex.assert_awaited_once()
@@ -4145,6 +4223,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("previous run was interrupted", text)
                 seen.append(account)
                 if account == "work":
+                    frame["_fallback_provider_error"] = "temporary"
                     return "(codex error) HTTP 503 Service Unavailable"
                 return "(codex error) context too long"
 
@@ -4322,6 +4401,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(frame["_fallback_account"], "personal")
                 with journal.open("ab") as stream:
                     stream.write(b"one failed prompt\n")
+                frame["_fallback_provider_error"] = "login"
                 return "(codex error) 401 Unauthorized"
 
             instance.run_codex = AsyncMock(side_effect=run)
@@ -4356,6 +4436,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             async def run(_key, frame, _binding, text):
                 self.assertEqual(frame["_fallback_account"], "personal")
                 self.assertNotIn("previous run was interrupted", text)
+                frame["_fallback_provider_error"] = "temporary"
                 return error
 
             instance.run_codex = AsyncMock(side_effect=run)

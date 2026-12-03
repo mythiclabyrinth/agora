@@ -8497,7 +8497,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(binding["session_account"], "personal")
             self.assertEqual(journal.read_bytes(), b"history\n")
 
-    def test_shared_project_root_still_rejects_symbolic_link_in_session_artifacts(self):
+    def test_shared_project_root_skips_copy_with_duplicate_journals_and_artifact_symlink(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source, target, shared = (root / name for name in ("source", "target", "shared"))
@@ -8508,8 +8508,76 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             for account in (source, target):
                 account.mkdir()
                 (account / "projects").symlink_to(shared, target_is_directory=True)
-            with self.assertRaisesRegex(OSError, "artifacts must not be symbolic links"):
+            duplicate = shared / "other/shared.jsonl"
+            duplicate.parent.mkdir()
+            duplicate.write_bytes(b"other history")
+            with patch.object(bridge, "_carry_file") as copy:
                 bridge.Bridge._carry_session("shared", source, target)
+            copy.assert_not_called()
+            self.assertTrue((artifacts / "link").is_symlink())
+
+    def test_loaded_fallback_list_keeps_configured_accounts_and_remaps_by_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.state_file.write_text(json.dumps({
+                "_v": 2, "account": "work",
+                "account_paths": {"work": f"{tmp}/work", "removed": f"{tmp}/removed",
+                                  "old-personal": f"{tmp}/personal"},
+                "bindings": {
+                    "c1": {"fallback": ["work", "removed", "personal"]},
+                    "c2": {"fallback": ["old-personal", "work", "personal"]},
+                    "c3": {"fallback": ["removed", {}]},
+                    "c4": {"fallback": False},
+                },
+            }))
+            instance.bindings = instance._load_state()
+            self.assertTrue(instance._release_missing_pins())
+            self.assertEqual(instance.bindings["c1"]["fallback"], ["work", "personal"])
+            self.assertEqual(instance.bindings["c2"]["fallback"], ["personal", "work"])
+            self.assertNotIn("fallback", instance.bindings["c3"])
+            self.assertIs(instance.bindings["c4"]["fallback"], False)
+
+    async def test_duplicate_journals_release_session_without_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.post = Mock()
+            binding = instance.bindings["c1"] = {"session_id": "shared", "session_account": "work"}
+            for relative in ('projects/first/shared.jsonl', 'projects/second/shared.jsonl'):
+                journal = instance.accounts["work"] / relative
+                journal.parent.mkdir(parents=True, exist_ok=True)
+                journal.write_text("history")
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertIsNone(binding["session_id"])
+            self.assertNotIn("session_account", binding)
+            self.assertIn("Starting a new session; expected exactly one", instance.post.call_args.args[1])
+
+    def test_newest_copy_does_not_treat_matching_samples_as_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            older = Path(tmp) / "older.jsonl"
+            newer = Path(tmp) / "newer.jsonl"
+            edge = b"x" * (64 * 1024)
+            older.write_bytes(edge + b"a" + edge + b"extra")
+            newer.write_bytes(edge + b"b" + edge)
+            copies = [{"journal_path": older, "mtime": 1}, {"journal_path": newer, "mtime": 2}]
+            self.assertIs(bridge._newest_session_copy(copies), copies[1])
+
+    async def test_artifact_symlink_releases_session_without_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = ClaudeAccountTests()._bridge(tmp)
+            instance.post = Mock()
+            binding = instance.bindings["c1"] = {"session_id": "shared", "session_account": "work"}
+            artifacts = instance.accounts["work"] / "projects/project/shared"
+            artifacts.mkdir(parents=True)
+            artifacts.with_suffix(".jsonl").write_text("history")
+            (artifacts / "link").symlink_to(tmp)
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertIsNone(binding["session_id"])
+            self.assertIn("Starting a new session; session artifacts must not be symbolic links",
+                          instance.post.call_args.args[1])
 
     async def test_carry_releases_session_when_root_escapes_its_account(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -8668,6 +8736,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 ("You've hit your Fable limit", "limit"),
                 ("You've hit your usage credit limit", "limit"),
                 ("You've hit your Opus five-hour usage limit", "limit"),
+                ("You've hit your 5 hour limit", "limit"),
+                ("You've hit your five hour limit", "limit"),
+                ("You've hit your 5-hour limit", "limit"),
+                ("You've hit your output token limit", None),
                 ("Not logged in · Please run /login", "login"),
                 ("Login expired · Please run /login", "login"),
                 ("Invalid API key · Fix external API key", "login"),
