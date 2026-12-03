@@ -356,9 +356,9 @@ the fallback account can see the original message in the session and again
 in the retry prompt with a note about partial work.
 
 
-Set `CLAUDE_ACCOUNT_CAPS=work:90,personal:80` for a cap on every usage
-window, or `work:5h=90/week=95,personal:80` for per-window caps. Use
-`/fallback cap personal 80` to override all usage windows for that account from chat. Use
+Set `CLAUDE_ACCOUNT_CAPS=work:90,personal:80` for a cap on the overall five-hour and weekly
+windows, or `work:5h=90/week=95,personal:80` for separate caps. Use
+`/fallback cap personal 80` to override both overall windows for that account from chat. Use
 `/fallback cap personal reset` to restore the configured caps. Caps
 apply before a turn. A turn that crosses a cap can finish. When no account
 can run an interactive turn, the bridge reports the known reset times

@@ -5260,7 +5260,7 @@ class UsageTests(unittest.TestCase):
         self.assertGreater(frame["captured_at"], captured_at)
         self.assertEqual(frame["windows"][0]["key"], "five_hour")
 
-    def test_unmatched_limit_type_uses_latest_saturated_window_reset(self):
+    def test_unmatched_limit_type_uses_latest_saturated_overall_window_reset(self):
         instance = bridge.Bridge.__new__(bridge.Bridge)
         instance.agent_id = "claude-cli"
         instance.last_usage_frame = None
@@ -5271,7 +5271,7 @@ class UsageTests(unittest.TestCase):
             "unifiedWindows": {
                 "five_hour": {"utilization": 1.0, "resetsAt": now_s + 3600},
                 "seven_day": {"utilization": 1.1, "resetsAt": now_s + 7200},
-                "seven_day_opus": {"utilization": 0.8, "resetsAt": now_s + 9000},
+                "seven_day_opus": {"utilization": 1.0, "resetsAt": now_s + 5 * 86400},
             },
         }})
         frame = instance.send.call_args.args[0]
@@ -7891,7 +7891,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             binding = instance.bindings["c1"]
             binding["fallback"] = ["work", "personal"]
             instance.fallback_usage["work"] = {
-                "windows": [{"window_minutes": 300, "used_percent": 91}],
+                "windows": [{"key": "five_hour", "window_minutes": 300, "used_percent": 91}],
             }
             frame = {"channel_id": "c1"}
             proc = _fake_proc([], returncode=None)
@@ -7926,9 +7926,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
     def test_pin_fallback_hint_requires_global_or_thread_setting(self):
         with patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "0"}):
             self.assertEqual(bridge.Bridge._pin_fallback_notice({}), "")
-            self.assertIn("Enable fallback", bridge.Bridge._pin_fallback_notice({"fallback": False}))
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
         with patch.dict(bridge.os.environ, {"CLAUDE_FALLBACK": "1"}):
             self.assertIn("Enable fallback", bridge.Bridge._pin_fallback_notice({}))
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
         self.assertIn("/fallback cap <account> <pct|reset>", bridge.HELP)
 
     async def test_caps_return_reset_times_and_next_message_runs_after_reset(self):
@@ -7942,8 +7943,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_retry_after = {}
             now = bridge.datetime(2026, 12, 2, 12).timestamp()
             instance.fallback_usage.update({
-                "work": {"windows": [{"window_minutes": 300, "used_percent": 99, "resets_at": now + 3600}]},
-                "personal": {"windows": [{"window_minutes": 300, "used_percent": 99, "resets_at": now + 86400}]},
+                "work": {"windows": [{"key": "five_hour", "window_minutes": 300, "used_percent": 99, "resets_at": now + 3600}]},
+                "personal": {"windows": [{"key": "five_hour", "window_minutes": 300, "used_percent": 99, "resets_at": now + 86400}]},
             })
             instance.run_claude = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
             with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("caps must not wait")):
@@ -8037,6 +8038,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
             self.assertIn("80%", instance._cmd_fallback("c1", "cap work 80"))
             self.assertEqual(instance._fallback_caps()["work"], {"any": 80})
+            self.assertIn("chat override; `/fallback cap work reset` restores the configured caps",
+                          instance._cmd_fallback("c1", ""))
+            with patch.dict(bridge.os.environ, {"CLAUDE_ACCOUNT_CAPS": ""}):
+                self.assertIn("`/fallback cap work reset` removes the cap",
+                              instance._cmd_fallback("c1", ""))
 
     async def test_return_margin_expires_with_the_window_that_blocked(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -8049,14 +8055,14 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.post = Mock()
             reset = time.time() + 300
             windows = [
-                {"key": "short", "window_minutes": 300, "used_percent": 95, "resets_at": reset},
-                {"key": "long", "window_minutes": 10080, "used_percent": 85, "resets_at": reset + 3600},
+                {"key": "five_hour", "window_minutes": 300, "used_percent": 95, "resets_at": reset},
+                {"key": "seven_day", "window_minutes": 10080, "used_percent": 85, "resets_at": reset + 3600},
             ]
             instance.fallback_usage["work"] = {"windows": windows}
             binding = {"session_id": "old", "session_account": "personal", "fallback": True}
             instance.run_claude = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
             self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "hello"), "personal")
-            self.assertEqual(instance.fallback_cap_blocks["work"], {"short": reset})
+            self.assertEqual(instance.fallback_cap_blocks["work"], {"five_hour": reset})
 
             with patch.object(bridge.time, "time", return_value=reset + 1):
                 self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "hello"), "work")
@@ -8084,7 +8090,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.post = Mock()
             for account in instance.accounts:
                 instance.fallback_usage[account] = {
-                    "windows": [{"window_minutes": 300, "used_percent": 85}],
+                    "windows": [{"key": "five_hour", "window_minutes": 300, "used_percent": 85}],
                 }
             binding = {"session_id": "old", "session_account": "personal", "fallback": True}
             instance.run_claude = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
@@ -8105,6 +8111,20 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("currently unavailable", reply)
             instance.run_claude.assert_not_awaited()
 
+    def test_caps_only_apply_to_overall_usage_windows(self):
+        reset = 150
+        for key in ("seven_day_oauth_apps", "seven_day_opus", "seven_day_sonnet",
+                    "seven_day_fable", "seven_day", "five_hour"):
+            usage = {"windows": [{"key": key, "used_percent": 95, "resets_at": reset}]}
+            for cap in ("week", "5h", "any"):
+                with self.subTest(key=key, cap=cap):
+                    applies = key == "seven_day" and cap in ("week", "any")
+                    applies |= key == "five_hour" and cap in ("5h", "any")
+                    self.assertEqual(bridge.Bridge._capped_windows(usage, {cap: 90}, 100),
+                                     {key: reset} if applies else {})
+        self.assertEqual(bridge.Bridge._classify_account({"limited_until": reset}, {"any": 90}, now=100),
+                         ("hard_limited", reset))
+
     def test_classifies_account_states(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             bridge.os.environ, {"CLAUDE_ACCOUNT_CAPS": "work:90"}
@@ -8112,8 +8132,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance = ClaudeAccountTests()._bridge(tmp)
             for usage, cooldown, held, limit, expected in (
                 ({}, 0, False, (0, False), ("usable", None)),
-                ({"windows": [{"used_percent": 95, "resets_at": 150}]}, 0, False, (0, False), ("soft_capped", 150)),
-                ({"windows": [{"used_percent": 95}]}, 0, False, (0, False), ("soft_capped", None)),
+                ({"windows": [{"key": "five_hour", "used_percent": 95, "resets_at": 150}]}, 0, False, (0, False), ("soft_capped", 150)),
+                ({"windows": [{"key": "five_hour", "used_percent": 95}]}, 0, False, (0, False), ("soft_capped", None)),
                 ({"limited_until": 150}, 0, True, (0, False), ("hard_limited", 150)),
                 ({}, 0, False, (150, False), ("provisional_limit", None)),
                 ({}, 0, False, (150, True), ("hard_limited", 150)),
@@ -8135,7 +8155,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_cap_blocks = {}
             instance.fallback_retry_after = {}
             instance.fallback_usage["work"] = {"limited_until": time.time() + 300}
-            instance.fallback_usage["personal"] = {"windows": [{"used_percent": 95}]}
+            instance.fallback_usage["personal"] = {"windows": [{"key": "five_hour", "used_percent": 95}]}
             instance.run_claude = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
             with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not queue")):
                 reply = await instance._run_with_fallback(
@@ -8315,7 +8335,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fetch_history = AsyncMock(return_value={"error": "offline test"})
             instance._run_schedule_asks = AsyncMock(return_value="schedule result")
             binding = {"cwd": tmp, "session_id": "existing", "fallback": True}
-            instance.fallback_usage["work"] = {"windows": [{"used_percent": 95}]}
+            instance.fallback_usage["work"] = {"windows": [{"key": "five_hour", "used_percent": 95}]}
             frame = {"channel_id": "c1", "_reply_account": "work"}
             self.assertEqual(instance._select_run_account("c1", binding, frame)[0], "personal")
 
@@ -8490,6 +8510,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             binding = instance.bindings["c1"] = {
                 "cwd": tmp, "session_id": "shared", "session_account": "work", "account": "personal",
             }
+            instance.state_file.write_text(json.dumps({"c1": binding, "bad": "invalid binding"}))
+            instance.bindings = instance._load_state()
+            binding = instance.bindings["c1"]
+            instance.busy.add("bad")
             with patch.object(bridge, "_carry_file") as copy:
                 await instance._prepare_session_carry("c1", {}, binding, "personal")
             copy.assert_not_called()
@@ -8621,8 +8645,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.stop_requested = set()
             instance.fallback_cap_blocks = {}
             instance.fallback_retry_after = {}
-            reset = time.time() + 300
-            snapshot = {"windows": [{"used_percent": 100, "resets_at": reset}]}
+            reset = time.time() + 2 * 3600
+            snapshot = {"windows": [
+                {"key": "five_hour", "used_percent": 100, "resets_at": reset},
+                {"key": "seven_day_opus", "used_percent": 100, "resets_at": time.time() + 5 * 86400},
+            ]}
             instance.fallback_usage.update({name: snapshot for name in instance.accounts})
             instance.last_usage_frame = snapshot
             limit = "(claude error) Usage limit reached"
@@ -8670,7 +8697,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_retry_after = {}
             for account in instance.accounts:
                 instance.fallback_usage[account] = {
-                    "windows": [{"window_minutes": 300, "used_percent": 95, "resets_at": None}],
+                    "windows": [{"key": "five_hour", "window_minutes": 300, "used_percent": 95, "resets_at": None}],
                 }
             instance.run_claude = AsyncMock()
             with patch.object(bridge.asyncio, "sleep",
@@ -8724,6 +8751,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             instance = ClaudeAccountTests()._bridge(tmp)
             for error, expected in (
+                ("failed at line 401", None),
+                ("API Error: 401", "login"),
+                ("unexpected status code: 401 Unauthorized", "login"),
+                ("HTTP status: 401", "login"),
                 ('API Error: 500 {"type":"api_error"}', "temporary"),
                 ("Repeated 529 Overloaded errors", "temporary"),
                 ("529 Overloaded", "temporary"),
@@ -8979,7 +9010,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance.fallback_retry_after = {}
             instance.bindings["c1"] = {"cwd": tmp, "session_id": None, "fallback": True}
             instance.fallback_usage["work"] = {
-                "windows": [{"used_percent": 95, "resets_at": time.time() + 3 * 3600}],
+                "windows": [{"key": "five_hour", "used_percent": 95, "resets_at": time.time() + 3 * 3600}],
             }
             error = "(claude error) HTTP 529 Overloaded"
 

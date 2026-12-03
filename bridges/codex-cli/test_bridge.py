@@ -3438,9 +3438,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
     def test_pin_fallback_hint_requires_global_or_thread_setting(self):
         with patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "0"}):
             self.assertEqual(bridge.Bridge._pin_fallback_notice({}), "")
-            self.assertIn("Enable fallback", bridge.Bridge._pin_fallback_notice({"fallback": False}))
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
         with patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
             self.assertIn("Enable fallback", bridge.Bridge._pin_fallback_notice({}))
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
         self.assertIn("/fallback cap <account> <pct|reset>", bridge.HELP)
 
     async def test_caps_return_reset_times_and_next_message_runs_after_reset(self):
@@ -3537,6 +3538,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
             self.assertIn("80%", instance._cmd_fallback("c1", "cap work 80"))
             self.assertEqual(instance._fallback_caps()["work"], {"any": 80})
+            self.assertIn("chat override; `/fallback cap work reset` restores the configured caps",
+                          instance._cmd_fallback("c1", ""))
+            with patch.dict(bridge.os.environ, {"CODEX_ACCOUNT_CAPS": ""}):
+                self.assertIn("`/fallback cap work reset` removes the cap",
+                              instance._cmd_fallback("c1", ""))
 
     async def test_return_margin_expires_with_the_window_that_blocked(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
@@ -3949,6 +3955,10 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             binding = instance.bindings["c1"] = {
                 "cwd": tmp, "session_id": "shared", "session_account": "work", "account": "personal",
             }
+            instance.state_file.write_text(json.dumps({"c1": binding, "bad": "invalid binding"}))
+            instance.bindings = instance._load_state()
+            binding = instance.bindings["c1"]
+            instance.busy.add("bad")
             with patch.object(bridge, "_carry_file") as copy:
                 await instance._prepare_session_carry("c1", {}, binding, "personal")
             copy.assert_not_called()
@@ -3956,6 +3966,19 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(binding["session_account"], "personal")
             self.assertEqual(journal.read_bytes(), b"history\n")
             self.assertEqual(duplicate.read_bytes(), b"other history\n")
+
+    def test_failed_state_replace_preserves_private_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance._save_state()
+            original = instance.state_file.read_text()
+            self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
+            instance.bindings["c1"] = {"session_id": "new"}
+            with patch.object(bridge.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    instance._save_state()
+            self.assertEqual(instance.state_file.read_text(), original)
+            self.assertEqual(list(Path(tmp).glob(".state.json.*")), [])
 
     def test_loaded_fallback_list_keeps_configured_accounts_and_remaps_by_path(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4180,6 +4203,14 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
             for error, expected in (
+                ("failed at line 401", None),
+                ("failed at line 429", None),
+                ("API Error: 429", "limit"),
+                ("HTTP status: 429", "limit"),
+                ("429 Too Many Requests", "limit"),
+                ("API Error: 401", "login"),
+                ("unexpected status code: 401 Unauthorized", "login"),
+                ("HTTP status: 401", "login"),
                 ("unexpected status 502 Bad Gateway: upstream error, url: <endpoint>", "temporary"),
                 ("server_overloaded", "temporary"),
                 ("server overloaded", "temporary"),

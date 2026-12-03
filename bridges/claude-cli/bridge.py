@@ -2017,7 +2017,8 @@ class Bridge:
         if status == "rejected" and limited_until is None:
             candidates = []
             now_s = time.time()
-            for key, value in raw_windows.items():
+            for key in ("five_hour", "seven_day"):
+                value = raw_windows.get(key)
                 if not isinstance(value, dict):
                     continue
                 used, reset = value.get("utilization"), value.get("resetsAt")
@@ -3409,7 +3410,7 @@ class Bridge:
         deadline, known = self.fallback_limits.get(account, (0, False))
         return max(provider_reset, deadline if known else 0)
 
-    def _fallback_caps(self) -> dict:
+    def _fallback_caps(self, *, include_overrides: bool = True) -> dict:
         caps = {}
         warned = getattr(self, "_warned_fallback_caps", set())
         self._warned_fallback_caps = warned
@@ -3441,14 +3442,15 @@ class Bridge:
                 invalid(f"{name}:{value}")
             if windows:
                 caps[name] = windows
-        caps.update(getattr(self, "fallback_cap_overrides", {}))
+        if include_overrides:
+            caps.update(getattr(self, "fallback_cap_overrides", {}))
         return caps
 
     @staticmethod
     def _pin_fallback_notice(binding: dict) -> str:
         if binding.get("fallback"):
             return " This thread has its own fallback setting."
-        if "fallback" in binding or os.environ.get("CLAUDE_FALLBACK") == "1":
+        if binding.get("fallback") is None and os.environ.get("CLAUDE_FALLBACK") == "1":
             return " Enable fallback for this pin with /fallback on --here."
         return ""
 
@@ -3475,8 +3477,13 @@ class Bridge:
                 lines.append("A credential override disables account fallback.")
             if (binding or {}).get("session_id") and owner != current:
                 lines.append(f"Session account: {owner}.")
+            overrides = getattr(self, "fallback_cap_overrides", {})
+            configured_caps = self._fallback_caps(include_overrides=False) if overrides else {}
             for name in order or list(dict.fromkeys((current, owner))):
                 limits = ", ".join(f"{window} {percent}%" for window, percent in caps.get(name, {}).items())
+                if name in overrides:
+                    reset_effect = "restores the configured caps" if name in configured_caps else "removes the cap"
+                    limits += f" (chat override; `/fallback cap {name} reset` {reset_effect})"
                 usage = ", ".join(
                     f"{window.get('label', 'Window')} {window['used_percent']:g}%"
                     for window in self.fallback_usage.get(name, {}).get("windows", [])
@@ -3523,7 +3530,7 @@ class Bridge:
             r"\bapi error:\s*429\b|\brate_limit_error\b|\brate limited\b", detail
         ):
             return "limit"
-        if re.search(r"\b401\b|invalid api key|please run /login\b|not logged in|authentication required|invalid (?:access |oauth )?token|token (?:has )?expired|unauthorized", detail):
+        if re.search(r"\b(?:api error|http(?:/\d(?:\.\d)?)?(?: status)?|status(?: code)?)[ :]+401\b|invalid api key|please run /login\b|not logged in|authentication required|invalid (?:access |oauth )?token|token (?:has )?expired|unauthorized", detail):
             return "login"
         if (re.search(r"\b(?:http(?:/\d(?:\.\d)?)?(?: status)?|status(?: code)?)[ :]+5\d{2}\b", detail)
                 or re.search(r"\bapi error:\s*5\d{2}\b|\b529[\s:,-]+overloaded\b", detail)
@@ -3542,12 +3549,14 @@ class Bridge:
                         margin_windows: frozenset[str] = frozenset()) -> dict[str, float | None]:
         blocked = {}
         for window in usage.get("windows", []):
-            minutes, percent = window.get("window_minutes"), window.get("used_percent")
+            key = window.get("key")
+            label = {"five_hour": "5h", "seven_day": "week"}.get(key)
+            if label is None:
+                continue
+            percent = window.get("used_percent")
             reset = window.get("resets_at")
             if isinstance(reset, (int, float)) and reset <= now:
                 continue
-            label = {300: "5h", 10080: "week"}.get(minutes)
-            key = window.get("key") or label or "any"
             cap = caps.get(label, caps.get("any"))
             margin = 10 if key in margin_windows else 0
             if cap is not None and isinstance(percent, (int, float)) and percent >= max(0, cap - margin):
@@ -3758,7 +3767,8 @@ class Bridge:
                     now = time.time()
                     if self._known_limit_reset(account) <= now:
                         resets = [window["resets_at"] for window in usage.get("windows", [])
-                                  if window.get("used_percent", 0) >= 100
+                                  if window.get("key") in ("five_hour", "seven_day")
+                                  and window.get("used_percent", 0) >= 100
                                   and isinstance(window.get("resets_at"), (int, float))
                                   and window["resets_at"] > now]
                         if resets:
@@ -3805,8 +3815,8 @@ class Bridge:
             raise OSError("invalid source account or session ID")
         running = set(self.busy) | {other for other, run in self.live.items() if run.alive}
         if not binding.get("_fork_source") and any(
-               other != key and self.bindings.get(other, {}).get("session_id") == session_id
-               and not self.bindings.get(other, {}).get("_fork_source")
+               other != key and isinstance(other_binding := self.bindings.get(other), dict)
+               and other_binding.get("session_id") == session_id and not other_binding.get("_fork_source")
                for other in running):
             raise OSError("another run is still using this session")
         current = self.bindings.get(key)
@@ -3911,7 +3921,8 @@ class Bridge:
             binding.pop("_fork_source", None)
             binding.pop("roster_note", None)
         for key in list(self.listings):
-            if not (self.bindings.get(key) or {}).get("account"):
+            binding = self.bindings.get(key)
+            if not isinstance(binding, dict) or not binding.get("account"):
                 self.listings.pop(key, None)
         self._save_state()
         return dropped
@@ -4065,7 +4076,8 @@ class Bridge:
         self.account_auth_problems.pop(name, None)
         pinned = sum(isinstance(b, dict) and bool(b.get("account")) for b in self.bindings.values())
         for listing_key in list(self.listings):
-            if not self.bindings.get(listing_key, {}).get("account"):
+            binding = self.bindings.get(listing_key)
+            if not isinstance(binding, dict) or not binding.get("account"):
                 self.listings.pop(listing_key)
         self._save_state()
         self.clear_usage()
