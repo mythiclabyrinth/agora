@@ -3,6 +3,7 @@ import json
 import importlib.util
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -3288,6 +3289,1243 @@ class ScheduleGetAndMultiAskTests(unittest.TestCase):
         b = self._bridge()
         final, sent, prompts = self._serve(b, four, [ok, ok, ok], [self._ask({"op": "list"})])
         self.assertNotIn(bridge.SCHEDULE_SENTINEL, final)
+
+
+class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_here_defers_copy_until_turn_start(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.bindings["c1"] = {"session_id": "old", "cwd": tmp}
+
+            instance.post = Mock()
+            relative = "sessions/2026/12/02/rollout-test-old.jsonl"
+            original = instance.accounts["work"] / relative
+            copied = instance.accounts["personal"] / relative
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"one\n")
+            self.assertIn("will move", instance._cmd_switch("personal --here", "c1"))
+            self.assertFalse(copied.exists())
+            current = instance.bindings["c1"]
+            self.assertEqual(current["session_id"], "old")
+            self.assertEqual(current["session_account"], "work")
+            await instance._prepare_session_carry("c1", {}, current, "personal")
+            self.assertEqual(copied.read_bytes(), b"one\n")
+            self.assertEqual(current["session_account"], "personal")
+
+    async def test_first_turn_with_carry_off_can_fall_back_after_limit_or_login_error(self):
+        for failure in ("usage limit", "401 Unauthorized"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp, no_api_key(), patch.dict(
+                bridge.os.environ, {"CODEX_SESSION_CARRY": "0"}
+            ):
+                instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+                instance.stop_requested = set()
+                instance.fallback_cap_blocks = {}
+                instance.fallback_retry_after = {}
+                binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": None, "fallback": True}
+                instance.codex_bin = "codex"
+                instance.timeout = 2
+                instance.default_sandbox = "read-only"
+                instance.base_codex_args = []
+                instance.procs = {}
+                instance.stopped_processes = set()
+                instance._developer_instructions = Mock(return_value="")
+                instance._resolved_model = Mock(return_value=None)
+                instance._relay_note_for_run = Mock(return_value=("", []))
+                instance._stage_attachments = Mock(side_effect=lambda _frame, text: (text, [], None))
+                instance.refresh_usage = AsyncMock()
+                accounts = []
+
+                async def events(account):
+                    yield (json.dumps({"type": "thread.started", "thread_id": f"session-{account}"}) + "\n").encode()
+                    if account == "work":
+                        yield (json.dumps({"type": "turn.failed", "error": {"message": failure}}) + "\n").encode()
+                    else:
+                        yield b'{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
+                        yield b'{"type":"turn.completed"}\n'
+
+                async def spawn(*command, **kwargs):
+                    account = Path(kwargs["env"]["CODEX_HOME"]).name
+                    accounts.append(account)
+                    self.assertNotIn("resume", command)
+                    self.assertIsNone(binding["session_id"])
+                    stdin = Mock()
+                    if account == "personal":
+                        stdin.write.side_effect = lambda prompt: self.assertNotIn(b"previous run was interrupted", prompt)
+                    return Mock(returncode=0, stdout=events(account), stdin=stdin, wait=AsyncMock())
+
+                with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+                    reply = await instance._run_with_fallback("c1", {"channel_id": "c1"}, binding, "hello")
+                self.assertEqual(reply, "done")
+                self.assertEqual(accounts, ["work", "personal"])
+                self.assertEqual(binding["session_id"], "session-personal")
+
+    async def test_retryable_first_failure_keeps_developer_instructions_for_resume(self):
+        with tempfile.TemporaryDirectory() as tmp, no_api_key(), patch.dict(
+            bridge.os.environ, {"CODEX_SESSION_CARRY": "0"}
+        ):
+            instance = make_bridge()
+            instance.accounts = {"work": Path(tmp) / "work", "personal": Path(tmp) / "personal"}
+            instance.account = "work"
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.codex_bin = "codex"
+            instance.timeout = 2
+            instance.default_sandbox = "read-only"
+            instance.base_codex_args = []
+            instance._resolved_model = Mock(return_value=None)
+            instance._stage_attachments = Mock(side_effect=lambda _frame, text: (text, [], None))
+            instance.refresh_usage = AsyncMock()
+            instance._save_state = Mock()
+            journal = instance.accounts["work"] / "sessions/2026/12/02/rollout-test-existing.jsonl"
+            journal.parent.mkdir(parents=True)
+            (instance.accounts["work"] / "auth.json").write_text('{"auth_mode":"chatgpt"}')
+            journal.write_text("{}\n")
+            binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": None, "fallback": True}
+            calls = []
+
+            async def spawn(*command, **_kwargs):
+                failed = not calls
+                proc = Mock(returncode=0, stdin=Mock(), wait=AsyncMock())
+                calls.append((command, proc))
+
+                async def events():
+                    yield b'{"type":"thread.started","thread_id":"existing"}\n'
+                    if failed:
+                        yield b'{"type":"turn.failed","error":{"message":"HTTP 503 Service Unavailable"}}\n'
+                    else:
+                        yield b'{"type":"item.completed","item":{"type":"agent_message","text":"answer"}}\n'
+                        yield b'{"type":"turn.completed"}\n'
+
+                proc.stdout = events()
+                return proc
+
+            frame = {"channel_id": "c1"}
+            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn), \
+                 patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock):
+                self.assertEqual(await instance._run_with_fallback("c1", frame, binding, "first"), "answer")
+                self.assertEqual(await instance._run_with_fallback("c1", frame, binding, "next"), "answer")
+            self.assertTrue(binding["relay_developer_installed"])
+            self.assertEqual(binding["relay_developer_settings"], instance._instruction_settings(binding))
+            self.assertEqual(len(calls), 3)
+            for command, proc in calls:
+                self.assertIn("developer_instructions=", " ".join(command))
+                self.assertNotIn(bridge.ATTACH_PROMPT_SUFFIX.encode(), proc.stdin.write.call_args.args[0])
+            self.assertEqual(calls[2][1].stdin.write.call_args.args[0], b"next")
+            self.assertEqual(calls[1][0][2:4], ("resume", "existing"))
+
+    async def test_carry_off_keeps_session_on_owner_despite_soft_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, no_api_key(), patch.dict(
+            bridge.os.environ, {"CODEX_SESSION_CARRY": "0", "CODEX_FALLBACK": "0", "CODEX_ACCOUNT_CAPS": "personal:80"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {"personal": time.monotonic() + 60}
+            binding = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "keep-me", "session_account": "personal", "fallback": True,
+            }
+            instance.fallback_usage["personal"] = {"windows": [{"used_percent": 95}]}
+            async def run(_key, frame, _binding, _text):
+                return instance._select_run_account("c1", binding, frame)[0]
+            instance.run_codex = AsyncMock(side_effect=run)
+            self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "continue"), "personal")
+            self.assertEqual(binding["session_id"], "keep-me")
+            self.assertIn("session was kept", instance._cmd_switch("personal --here", "c1"))
+            self.assertEqual(instance.binding_account(binding), "personal")
+
+    def test_pin_fallback_hint_requires_global_or_thread_setting(self):
+        with patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "0"}):
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({}), "")
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
+        with patch.dict(bridge.os.environ, {"CODEX_FALLBACK": "1"}):
+            self.assertIn("Enable fallback", bridge.Bridge._pin_fallback_notice({}))
+            self.assertEqual(bridge.Bridge._pin_fallback_notice({"fallback": False}), "")
+        self.assertIn("/fallback cap <account> <pct|reset>", bridge.HELP)
+
+    async def test_caps_return_reset_times_and_next_message_runs_after_reset(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_ACCOUNT_CAPS": "work:5h=90/week=95,personal:80"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            now = bridge.datetime(2026, 12, 2, 12).timestamp()
+            instance.fallback_usage.update({
+                "work": {"windows": [{"window_minutes": 300, "used_percent": 99, "resets_at": now + 3600}]},
+                "personal": {"windows": [{"window_minutes": 300, "used_percent": 99, "resets_at": now + 86400}]},
+            })
+            instance.run_codex = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("caps must not wait")):
+                with patch.object(bridge.time, "time", return_value=now):
+                    reply = await instance._run_with_fallback("c1", {}, {}, "hello")
+                self.assertIn("work resets 13:00, personal resets 2026-12-03 12:00", reply)
+                self.assertIn("Send your message again", reply)
+                instance.run_codex.assert_not_awaited()
+                instance.post.assert_not_called()
+                with patch.object(bridge.time, "time", return_value=now + 3601):
+                    self.assertEqual(await instance._run_with_fallback("c1", {}, {}, "hello again"), "work")
+            instance.run_codex.assert_awaited_once()
+
+    async def test_fallback_command_leaves_new_thread_free_to_fork(self):
+        instance = make_bridge()
+        instance.thread_fork_locks = {}
+        instance.timeout = 1
+        instance.bindings["c1"] = {"session_id": "parent-session", "cwd": "/tmp", "fallback": True}
+        self.assertIn("Send a message", instance._cmd_fallback("c1:42", "off --here"))
+        self.assertNotIn("c1:42", instance.bindings)
+        self.assertTrue(await instance._ensure_thread_fork("c1:42", {"channel_id": "c1", "thread_id": 42}))
+        self.assertEqual(instance.bindings["c1:42"]["_fork_source"], "parent-session")
+        self.assertTrue(instance.bindings["c1:42"]["fallback"])
+
+    def test_pin_requires_explicit_fallback_and_small_account_sets_disable_it(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            self.assertEqual(instance._fallback_order({"account": "personal"}), [])
+            self.assertEqual(instance._fallback_order({"account": "personal", "fallback": True}),
+                             ["personal", "work"])
+            self.assertEqual(instance._fallback_order({"account": "personal", "fallback": ["work", "personal"]}),
+                             ["work", "personal"])
+            self.assertEqual(instance._turn_fallback_order({"_fork_source": "sid"}), ["work", "personal"])
+            instance.accounts.pop("personal")
+            self.assertEqual(instance._fallback_order({"fallback": True}), [])
+
+    async def test_account_rename_preserves_existing_session_by_directory(self):
+        for old_name in ("default", "previous-name"):
+            with self.subTest(old_name=old_name), tempfile.TemporaryDirectory() as tmp:
+                instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+                old_path = instance.accounts["work"]
+                state = {
+                    "_v": 2, "account": old_name,
+                    "bindings": {"c1": {"cwd": tmp, "session_id": "old", "session_account": old_name}},
+                }
+                if old_name != "default":
+                    state["account_paths"] = {old_name: str(old_path)}
+                instance.state_file.write_text(json.dumps(state))
+                with patch.object(bridge, "default_codex_home", return_value=old_path):
+                    instance.bindings = instance._load_state()
+                    self.assertTrue(instance._release_missing_pins())
+                instance._release_sessions_from_a_previous_account()
+                self.assertEqual(instance.account, "work")
+                self.assertEqual(instance.bindings["c1"]["session_id"], "old")
+                self.assertEqual(instance.bindings["c1"]["session_account"], "work")
+                instance._save_state()
+                self.assertEqual(json.loads(instance.state_file.read_text())["account_paths"]["work"], str(old_path))
+
+    def test_missing_owner_releases_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.bindings["c1"] = {
+                "session_id": "old", "session_account": "removed",
+                "session_allows": {"session_id": "old", "tools": ["Bash"]},
+                "_fork_source": "old", "roster_note": "old note",
+            }
+            self.assertEqual(instance.session_account(instance.bindings["c1"]), "work")
+            self.assertTrue(instance._release_missing_pins())
+            self.assertEqual(instance.bindings["c1"], {"session_id": None})
+            self.assertFalse(instance._release_missing_pins())
+
+    def test_cap_override_replaces_case_insensitive_window_caps(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": " Work :5h=90/week=95"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
+            self.assertIn("80%", instance._cmd_fallback("c1", "cap work 80"))
+            self.assertEqual(instance._fallback_caps()["work"], {"any": 80})
+            self.assertIn("chat override; `/fallback cap work reset` restores the configured caps",
+                          instance._cmd_fallback("c1", ""))
+            with patch.dict(bridge.os.environ, {"CODEX_ACCOUNT_CAPS": ""}):
+                self.assertIn("`/fallback cap work reset` removes the cap",
+                              instance._cmd_fallback("c1", ""))
+
+    async def test_return_margin_expires_with_the_window_that_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:5h=90/week=90", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.post = Mock()
+            reset = time.time() + 300
+            windows = [
+                {"key": "short", "window_minutes": 300, "used_percent": 95, "resets_at": reset},
+                {"key": "long", "window_minutes": 10080, "used_percent": 85, "resets_at": reset + 3600},
+            ]
+            instance.fallback_usage["work"] = {"windows": windows}
+            binding = {"session_id": "old", "session_account": "personal", "fallback": True}
+            instance.run_codex = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
+            self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "hello"), "personal")
+            self.assertEqual(instance.fallback_cap_blocks["work"], {"short": reset})
+
+            with patch.object(bridge.time, "time", return_value=reset + 1):
+                self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "hello"), "work")
+            self.assertNotIn("work", instance.fallback_cap_blocks)
+
+    def test_reset_removes_persisted_override_and_restores_configured_caps(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:5h=90"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance._cmd_fallback("c1", "cap work 85")
+            self.assertEqual(instance._fallback_caps()["work"], {"any": 85})
+            self.assertIn("reset", instance._cmd_fallback("c1", "cap work reset"))
+            self.assertEqual(instance._fallback_caps()["work"], {"5h": 90})
+            self.assertNotIn("work", json.loads(instance.state_file.read_text())["fallback_caps"])
+
+    async def test_return_margin_does_not_park_turn_if_primary_is_below_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:90,personal:80", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_retry_after = {}
+            instance.fallback_cap_blocks = {"work": {"5h": None}}
+            instance.post = Mock()
+            for account in instance.accounts:
+                instance.fallback_usage[account] = {
+                    "windows": [{"window_minutes": 300, "used_percent": 85}],
+                }
+            binding = {"session_id": "old", "session_account": "personal", "fallback": True}
+            instance.run_codex = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
+            self.assertEqual(await instance._run_with_fallback("c1", {}, binding, "hello"), "work")
+            self.assertIn("Returning to work", instance.post.call_args.args[1])
+
+    async def test_all_accounts_in_cooldown_return_without_queueing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {name: time.monotonic() + 60 for name in instance.accounts}
+            instance.run_codex = AsyncMock()
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not queue")):
+                for scheduled in (False, True):
+                    reply = await instance._run_with_fallback(
+                        "c1", {"scheduled": scheduled}, {"fallback": True}, "hello")
+                    self.assertIn("currently unavailable", reply)
+            instance.run_codex.assert_not_awaited()
+
+    def test_classifies_account_states(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:90"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            for usage, cooldown, limit, expected in (
+                ({}, 0, (0, False), ("usable", None)),
+                ({"windows": [{"used_percent": 95, "resets_at": 150}]}, 0, (0, False), ("soft_capped", 150)),
+                ({"windows": [{"used_percent": 95}]}, 0, (0, False), ("soft_capped", None)),
+                ({"limited_until": 150}, 0, (0, False), ("hard_limited", 150)),
+                ({}, 0, (150, False), ("provisional_limit", None)),
+                ({}, 0, (150, True), ("hard_limited", 150)),
+                ({}, 150, (0, False), ("cooldown", None)),
+                ({}, 0, (99, False), ("usable", None)),
+            ):
+                with self.subTest(expected=expected, usage=usage):
+                    self.assertEqual(instance._classify_account(
+                        usage, instance._fallback_caps()["work"], now=100,
+                        cooling_down=cooldown > 100, bridge_limit=limit), expected)
+
+    async def test_scheduled_turn_uses_soft_capped_account_when_other_account_is_hard_limited(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:90,personal:80"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.fallback_usage["work"] = {"limited_until": time.time() + 300}
+            instance.fallback_usage["personal"] = {"windows": [{"used_percent": 95}]}
+            instance.run_codex = AsyncMock(side_effect=lambda _key, frame, *_args: frame["_fallback_account"])
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not queue")):
+                reply = await instance._run_with_fallback(
+                    "c1", {"scheduled": True}, {"fallback": True}, "hello")
+            self.assertEqual(reply, "personal")
+
+    async def test_carry_off_fork_keeps_pinned_parents_explicit_fallback_for_followups(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_SESSION_CARRY": "0"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.thread_fork_locks = {}
+            instance.deleted_thread_roots = {}
+            instance.timeout = 1
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.set_reaction = Mock()
+            instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "parent", "account": "work",
+                "session_account": "personal", "fallback": True,
+            }
+            frame = {"channel_id": "c1", "thread_id": 42}
+            self.assertTrue(await instance._ensure_thread_fork("c1:42", frame))
+            child = instance.bindings["c1:42"]
+            self.assertTrue(child["fallback"])
+            self.assertEqual(child["_fork_source"], "parent")
+            instance.run_codex = AsyncMock(return_value="first reply")
+            self.assertEqual(instance._select_run_account("c1:42", child, frame)[0], "personal")
+            self.assertEqual(await instance._run_with_fallback("c1:42", frame, child, "first"), "first reply")
+            child["session_id"] = "child"
+            child.pop("_fork_source")
+
+            async def run(_key, current_frame, _binding, _text):
+                return current_frame["_fallback_account"]
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            self.assertEqual(await instance._run_with_fallback("c1:42", frame, child, "again"), "personal")
+
+    async def test_fork_after_lazy_switch_runs_on_selected_account(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
+            instance = make_account_bridge(
+                tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"),
+                bindings={"c1": {"cwd": tmp, "session_id": "old"}})
+            instance.codex_bin = "codex"
+            instance.default_sandbox = "read-only"
+            instance._resolved_model = Mock(return_value=None)
+            instance._relay_note_for_run = Mock(return_value=("", []))
+            instance._stage_attachments = Mock(return_value=("continue", [], None))
+            instance.refresh_usage = AsyncMock()
+            relative = "sessions/2026/12/02/rollout-test-old.jsonl"
+            switch_reply = instance._cmd_switch("personal --here", "c1")
+            self.assertIn("will move", switch_reply)
+            instance.timeout = 2
+            instance.thread_fork_locks = {}
+            instance.deleted_thread_roots = {}
+            instance.stop_requested = set()
+            instance.stopped_processes = set()
+            instance.procs = {}
+            instance.progress = Mock()
+            instance.post = Mock()
+            instance.set_reaction = Mock()
+            instance.base_codex_args = []
+            original = instance.accounts["work"] / relative
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"history\n")
+            copied = instance.accounts["personal"] / relative
+            self.assertFalse(copied.exists())
+            frame = {"channel_id": "c1", "thread_id": 42}
+            self.assertTrue(await instance._ensure_thread_fork("c1:42", frame))
+            binding = instance.bindings["c1:42"]
+            instance.busy.add("c1")
+
+            async def spawn(*command, **kwargs):
+                self.assertEqual(copied.read_bytes(), b"history\n")
+                self.assertEqual(command[:4], ("codex", "exec", "fork", "old"))
+                self.assertEqual(kwargs["env"]["CODEX_HOME"], str(instance.accounts["personal"]))
+
+                async def events():
+                    yield b'{"type":"thread.started","thread_id":"forked-session"}\n'
+                    yield b'{"type":"item.completed","item":{"type":"agent_message","text":"forked"}}\n'
+                    yield b'{"type":"turn.completed"}\n'
+
+                return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock())
+
+            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+                self.assertEqual(await instance.run_codex("c1:42", frame, binding, "continue"), "forked")
+            self.assertEqual(binding["session_account"], "personal")
+            self.assertEqual(instance.bindings["c1"]["session_account"], "work")
+
+    async def test_main_session_can_move_while_fork_reads_its_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            main = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "shared", "session_account": "work", "account": "personal",
+            }
+            instance.bindings["c1:42"] = {
+                "cwd": tmp, "session_id": "shared", "session_account": "work", "_fork_source": "shared",
+            }
+            relative = "sessions/2026/12/02/rollout-test-shared.jsonl"
+            original = instance.accounts["work"] / relative
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"history\n")
+            instance.busy.add("c1:42")
+            await instance._prepare_session_carry("c1", {}, main, "personal")
+            self.assertEqual((instance.accounts["personal"] / relative).read_bytes(), b"history\n")
+            self.assertEqual(main["session_account"], "personal")
+            self.assertEqual(instance.bindings["c1:42"]["session_account"], "work")
+
+    async def test_switch_here_to_same_account_keeps_pin_across_global_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.account = "personal"
+            instance.bindings["c1"] = {"cwd": tmp, "session_id": "old", "account": "personal"}
+            self.assertIn("Already on personal", instance._cmd_switch("personal --here", "c1"))
+            self.assertEqual(instance.bindings["c1"]["account"], "personal")
+            self.assertIn("Switched", instance._cmd_switch("work"))
+            self.assertEqual(instance.binding_account(instance.bindings["c1"]), "personal")
+            self.assertEqual(instance.bindings["c1"]["session_id"], "old")
+            self.assertIn("This chat switched", instance._cmd_switch("work --here", "c1"))
+            self.assertNotIn("account", instance.bindings["c1"])
+            instance.accounts.pop("personal")
+            self.assertIn("Already on work", instance._cmd_switch("work --here", "c1"))
+
+    def test_use_reports_session_owner_change_during_lookup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": "before", "session_account": "work"}
+
+            def find(_session_id, _directory):
+                binding["session_account"] = "personal"
+                return {"session_id": "requested", "last_prompt": "preview", "cwd": tmp}
+
+            with patch.object(bridge, "find_session", side_effect=find):
+                reply = instance._cmd_use("c1", "requested")
+            self.assertIn("This chat's binding changed", reply)
+            self.assertEqual(binding["session_id"], "before")
+
+    def test_selects_normal_and_fork_run_accounts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "0", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.fallback_limits["work"] = (time.time() + 300, True)
+            for settings, expected in (
+                ({"account": "personal"}, "personal"),
+                ({"account": "personal", "_fork_source": "sid", "session_account": "work"}, "personal"),
+                ({"fallback": True}, "personal"),
+                ({"fallback": True, "_fork_source": "sid", "session_account": "work"}, "personal"),
+            ):
+                with self.subTest(settings=settings):
+                    binding = {"session_id": "sid", **settings}
+                    self.assertEqual(instance._select_run_account("c1", binding, {})[0], expected)
+
+    async def test_fallback_off_keeps_runner_errors_and_timeouts(self):
+        for single_account in (False, True):
+            with self.subTest(single_account=single_account), tempfile.TemporaryDirectory() as tmp, patch.dict(
+                bridge.os.environ, {"CODEX_FALLBACK": "0"}
+            ):
+                instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+                if single_account:
+                    instance.accounts.pop("personal")
+                binding = {"cwd": tmp, "session_id": "existing", "fallback": False}
+                frame = {"channel_id": "c1"}
+                instance.fallback_limits["work"] = (time.time() + 600, True)
+                with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not queue or retry")):
+                    for reply in ("(codex error) Usage limit reached", "(codex error) HTTP 503"):
+                        instance.run_codex = AsyncMock(return_value=reply)
+                        self.assertEqual(await instance._run_with_fallback("c1", frame, binding, "hello"), reply)
+                        instance.run_codex.assert_awaited_once_with("c1", frame, binding, "hello")
+                    instance.run_codex = AsyncMock(side_effect=bridge.CodexRunTimeout("timed out after 1800s"))
+                    with self.assertRaisesRegex(RuntimeError, "timed out after 1800s"):
+                        await instance._run_with_fallback("c1", frame, binding, "hello")
+                    instance.run_codex.assert_awaited_once()
+
+    async def test_default_codex_limit_replies_and_releases_existing_chat(self):
+        instance = make_bridge()
+        del instance.forward_to_codex
+        instance.typing = Mock()
+        instance.bindings["c1"] = {"cwd": "/tmp", "session_id": "existing", "fallback": False}
+        instance.run_codex = AsyncMock(return_value="(codex error) Usage limit reached")
+        frame = {"channel_id": "c1", "message_id": 7, "author": {"type": "user", "id": "tom"}}
+        await instance.forward_to_codex("c1", frame, "hello")
+        self.assertIn("Usage limit reached", instance.post.call_args.args[1])
+        self.assertNotIn("c1", instance.busy)
+        instance.run_codex.assert_awaited_once()
+
+    async def test_ask_followups_use_reply_account_despite_new_soft_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:80", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.history_enabled = instance.schedules_enabled = True
+            instance.fetch_history = AsyncMock(return_value={"error": "offline test"})
+            instance._schedule_result = AsyncMock(return_value="schedule result")
+            binding = {"cwd": tmp, "session_id": "existing", "fallback": True}
+            instance.fallback_usage["work"] = {"windows": [{"used_percent": 95}]}
+            frame = {"channel_id": "c1", "_reply_account": "work"}
+            self.assertEqual(instance._select_run_account("c1", binding, frame)[0], "personal")
+
+            async def run(key, run_frame, current_binding, _prompt):
+                self.assertEqual(instance._select_run_account(key, current_binding, run_frame)[0], "work")
+                return "answer"
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            self.assertEqual(await instance._serve_history_asks(
+                "c1", frame, binding, bridge.HISTORY_SENTINEL), "answer")
+            self.assertEqual(await instance._serve_schedule_asks(
+                "c1", frame, binding, bridge.SCHEDULE_SENTINEL + ' {"op": "list"}'), "answer")
+            self.assertEqual(instance.run_codex.await_count, 2)
+
+    async def test_refresh_preserves_account_limits_after_panel_is_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.account = "personal"
+            provider_reset = int(time.time()) + 300
+            local_reset = provider_reset + 300
+            instance.fallback_usage["personal"] = {
+                "limited_until": provider_reset, "limited_window": "five_hour", "windows": [],
+            }
+            instance.fallback_limits["personal"] = (local_reset, True)
+            instance.clear_usage()
+            with patch.object(bridge, "read_codex_usage", return_value={"windows": [{"used_percent": 12}]}):
+                await instance.refresh_usage()
+            self.assertEqual(instance.last_usage_frame["limited_until"], provider_reset)
+            self.assertEqual(instance.last_usage_frame["limited_window"], "five_hour")
+            self.assertEqual(instance.send.call_args.args[0]["limited_until"], local_reset)
+            self.assertNotIn("limited_window", instance.send.call_args.args[0])
+
+    async def test_cli_slash_command_is_retried_without_changing_its_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            replies = iter(["(codex error) HTTP 503"] * 3 + ["done"])
+
+            async def run(_key, frame, _binding, _text):
+                reply = next(replies)
+                frame["_fallback_provider_error"] = instance._fallback_error(reply)
+                return reply
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock):
+                self.assertEqual(await instance._run_with_fallback(
+                    "c1", {}, {"fallback": True}, " /compact"), "done")
+            self.assertEqual([call.args[3] for call in instance.run_codex.await_args_list], [" /compact"] * 4)
+
+    def test_fallback_status_reports_credential_override_and_inherits_parent_setting(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"OPENAI_API_KEY": "test-only"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.bindings["c1"] = {"cwd": tmp, "fallback": True}
+            self.assertTrue(instance.switch_binding("c1:42")["fallback"])
+            reply = instance._cmd_fallback("c1:42", "")
+            self.assertIn("Fallback order: off", reply)
+            self.assertIn("credential override", reply)
+
+    async def test_global_switch_failed_usage_read_sends_complete_cached_envelope(self):
+        with tempfile.TemporaryDirectory() as tmp, no_api_key():
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            reset = int(time.time()) + 300
+            instance.fallback_usage["personal"] = {
+                "availability": "available", "windows": [{"used_percent": 100}],
+                "limited_until": reset,
+            }
+            self.assertIn("Switched", instance._cmd_switch("personal"))
+            initial_sends = instance.send.call_count
+            with patch.object(bridge, "read_codex_usage", return_value=None):
+                await instance.refresh_usage()
+            self.assertEqual(instance.send.call_count, initial_sends)
+
+            instance.fallback_limits["personal"] = (reset, True)
+            with patch.object(bridge, "read_codex_usage", return_value=None):
+                await instance.refresh_usage()
+            frame = instance.send.call_args.args[0]
+            self.assertEqual((frame["type"], frame["agent_id"], frame["provider"], frame["account"]),
+                             ("usage_update", "codex-cli", "codex", "personal"))
+            self.assertEqual(frame["limited_until"], reset)
+            instance.fallback_limits.clear()
+            instance.fallback_usage["personal"]["captured_at"] = instance._usage_blank_at + 1
+            initial_sends = instance.send.call_count
+            with patch.object(bridge, "read_codex_usage", return_value=None):
+                await instance.refresh_usage()
+            self.assertEqual(instance.send.call_count, initial_sends + 1)
+
+    def test_cap_parser_normalizes_entries_and_logs_once_for_invalid_values(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": " WORK : 5H = 90 / WEEK = 95 / junk = 2"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            with patch.object(bridge, "log") as warning:
+                self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
+                self.assertEqual(instance._fallback_caps()["work"], {"5h": 90, "week": 95})
+            warning.assert_called_once()
+
+    async def test_carry_reuses_shared_session_root_with_duplicate_rollouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            shared = Path(tmp) / "shared-history"
+            journal = shared / "2026/12/02/rollout-test-shared.jsonl"
+            journal.parent.mkdir(parents=True)
+            journal.write_bytes(b"history\n")
+            duplicate = journal.with_name("rollout-other-shared.jsonl")
+            duplicate.write_bytes(b"other history\n")
+            for account in instance.accounts.values():
+                account.mkdir(exist_ok=True)
+                (account / "sessions").symlink_to(shared, target_is_directory=True)
+            binding = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "shared", "session_account": "work", "account": "personal",
+            }
+            instance.state_file.write_text(json.dumps({"c1": binding, "bad": "invalid binding"}))
+            instance.bindings = instance._load_state()
+            binding = instance.bindings["c1"]
+            instance.busy.add("bad")
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertEqual(binding["session_id"], "shared")
+            self.assertEqual(binding["session_account"], "personal")
+            self.assertEqual(journal.read_bytes(), b"history\n")
+            self.assertEqual(duplicate.read_bytes(), b"other history\n")
+
+    def test_failed_state_replace_preserves_private_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance._save_state()
+            original = instance.state_file.read_text()
+            self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
+            instance.bindings["c1"] = {"session_id": "new"}
+            with patch.object(bridge.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    instance._save_state()
+            self.assertEqual(instance.state_file.read_text(), original)
+            self.assertEqual(list(Path(tmp).glob(".state.json.*")), [])
+
+    def test_loaded_fallback_list_keeps_configured_accounts_and_remaps_by_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
+            instance.state_file.write_text(json.dumps({
+                "_v": 2, "account": "work",
+                "account_paths": {"work": f"{tmp}/work", "removed": f"{tmp}/removed",
+                                  "old-personal": f"{tmp}/personal"},
+                "bindings": {
+                    "c1": {"fallback": ["work", "removed", "personal"]},
+                    "c2": {"fallback": ["old-personal", "work", "personal"]},
+                    "c3": {"fallback": ["removed", {}]},
+                    "c4": {"fallback": False},
+                },
+            }))
+            instance.bindings = instance._load_state()
+            self.assertTrue(instance._release_missing_pins())
+            self.assertEqual(instance.bindings["c1"]["fallback"], ["work", "personal"])
+            self.assertEqual(instance.bindings["c2"]["fallback"], ["personal", "work"])
+            self.assertNotIn("fallback", instance.bindings["c3"])
+            self.assertIs(instance.bindings["c4"]["fallback"], False)
+
+    async def test_duplicate_journals_release_session_without_copying(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            binding = instance.bindings["c1"] = {"session_id": "shared", "session_account": "work"}
+            for relative in ('sessions/2026/12/02/rollout-first-shared.jsonl', 'sessions/2026/12/02/rollout-second-shared.jsonl'):
+                journal = instance.accounts["work"] / relative
+                journal.parent.mkdir(parents=True, exist_ok=True)
+                journal.write_text("history")
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertIsNone(binding["session_id"])
+            self.assertNotIn("session_account", binding)
+            self.assertIn("Starting a new session; expected exactly one", instance.post.call_args.args[1])
+
+    def test_newest_copy_does_not_treat_matching_samples_as_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            older = Path(tmp) / "older.jsonl"
+            newer = Path(tmp) / "newer.jsonl"
+            edge = b"x" * (64 * 1024)
+            older.write_bytes(edge + b"a" + edge + b"extra")
+            newer.write_bytes(edge + b"b" + edge)
+            copies = [{"journal_path": older, "mtime": 1}, {"journal_path": newer, "mtime": 2}]
+            self.assertIs(bridge._newest_session_copy(copies), copies[1])
+
+    async def test_carry_releases_session_when_root_escapes_its_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            external = Path(tmp) / "external-history"
+            journal = external / "2026/12/02/rollout-test-shared.jsonl"
+            journal.parent.mkdir(parents=True)
+            journal.write_bytes(b"history\n")
+            other = instance.accounts["work"]
+            other.mkdir(exist_ok=True)
+            (other / "sessions").symlink_to(external, target_is_directory=True)
+            binding = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "shared", "session_account": "work", "account": "personal",
+            }
+            with patch.object(bridge, "_carry_file") as copy:
+                await instance._prepare_session_carry("c1", {}, binding, "personal")
+            copy.assert_not_called()
+            self.assertIsNone(binding["session_id"])
+            self.assertNotIn("session_account", binding)
+            self.assertIn("outside the configured session folder", instance.post.call_args.args[1])
+            self.assertEqual(journal.read_bytes(), b"history\n")
+
+    async def test_missing_source_journal_clears_binding_and_notifies_thread(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            binding = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "absent", "session_account": "work", "account": "personal",
+            }
+            await instance._prepare_session_carry("c1", {}, binding, "personal")
+            self.assertIsNone(binding["session_id"])
+            self.assertNotIn("session_account", binding)
+            self.assertIn("old one was not found on work", instance.post.call_args.args[1])
+
+    async def test_inferred_reset_never_mutates_provider_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": ""}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            reset = time.time() + 300
+            snapshot = {"windows": [{"used_percent": 100, "resets_at": reset}]}
+            instance.fallback_usage.update({name: snapshot for name in instance.accounts})
+            instance.last_usage_frame = snapshot
+            limit = "(codex error) Usage limit reached"
+            async def run(_key, frame, _binding, _text):
+                frame["_fallback_provider_error"] = "limit"
+                return limit
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            frame = {"scheduled": True}
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not wait")):
+                reply = await instance._run_with_fallback("c1", frame, {"fallback": True}, "hello")
+            self.assertIn("Usage limit reached", reply)
+            self.assertNotIn("limited_until", snapshot)
+            self.assertEqual(instance.fallback_limits["work"], (reset, True))
+            instance.fallback_usage["work"] = {"windows": []}
+            self.assertEqual(instance._known_limit_reset("work"), reset)
+
+    async def test_provider_limit_with_no_reset_does_not_schedule_periodic_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_retry_after = {}
+            instance.fallback_cap_blocks = {}
+            instance.post = Mock()
+            limit = "(codex error) You've hit your usage limit"
+            async def run(_key, frame, _binding, _text):
+                frame["_fallback_provider_error"] = "limit"
+                return limit
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not wait")):
+                reply = await instance._run_with_fallback("c1", {}, {"fallback": True}, "hello")
+                self.assertIn("All accounts are capped or limited", reply)
+                self.assertIn("no reset time is known", reply)
+            self.assertEqual(instance.run_codex.await_count, 2)
+            self.assertEqual(set(instance.fallback_limits), set(instance.accounts))
+            self.assertTrue(all(deadline > time.time() + 800 and not known
+                                for deadline, known in instance.fallback_limits.values()))
+            instance.fallback_usage.update({name: {"windows": []} for name in instance.accounts})
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("must not wait")):
+                reply = await instance._run_with_fallback("c1", {}, {"fallback": True}, "hello")
+            self.assertTrue(reply.startswith("(codex error)"))
+            self.assertEqual(instance.run_codex.await_count, 2)
+
+    async def test_capped_accounts_with_unknown_reset_do_not_queue(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_ACCOUNT_CAPS": "work:90,personal:80"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            for account in instance.accounts:
+                instance.fallback_usage[account] = {
+                    "windows": [{"window_minutes": 300, "used_percent": 95, "resets_at": None}],
+                }
+            instance.run_codex = AsyncMock()
+            with patch.object(bridge.asyncio, "sleep",
+                              side_effect=AssertionError("unknown reset must not wait")) as delay:
+                reply = await instance._run_with_fallback("c1", {}, {}, "hello")
+            self.assertIn("no reset time is known", reply)
+            delay.assert_not_awaited()
+            instance.run_codex.assert_not_awaited()
+            instance.post.assert_not_called()
+
+    async def test_nonretryable_first_turn_never_binds_failed_journal_or_switches(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.stopped_processes = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.procs = {}
+            instance.progress = Mock()
+            instance.timeout = 2
+            binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": None, "fallback": True}
+            instance.codex_bin = "codex"
+            instance.default_sandbox = "read-only"
+            instance.base_codex_args = []
+            instance._developer_instructions = Mock(return_value="")
+            instance._resolved_model = Mock(return_value=None)
+            instance._relay_note_for_run = Mock(return_value=("", []))
+            instance._stage_attachments = Mock(return_value=("continue", [], None))
+            instance.refresh_usage = AsyncMock()
+            journal = instance.accounts["work"] / "sessions/2026/12/02/rollout-test-sess-1.jsonl"
+            journal.parent.mkdir(parents=True)
+            journal.write_text("failed turn\n")
+            calls = []
+
+            async def spawn(*command, **kwargs):
+                calls.append(kwargs["env"]["CODEX_HOME"])
+                self.assertNotIn("resume", command)
+
+                async def events():
+                    if len(calls) == 1:
+                        yield b'{"type":"thread.started","thread_id":"sess-1"}\n'
+                        yield b'{"type":"turn.failed","error":{"message":"Prompt is too long"}}\n'
+                    elif len(calls) in (2, 3):
+                        message = "401 Unauthorized" if len(calls) == 2 else "HTTP status: 503"
+                        yield (json.dumps({"type": "item.completed", "item": {
+                            "type": "error", "message": message,
+                        }}) + "\n").encode()
+                        yield b'{"type":"turn.completed"}\n'
+                    elif len(calls) == 4:
+                        return
+                    else:
+                        yield b'{"type":"thread.started","thread_id":"fresh"}\n'
+                        yield b'{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n'
+                        yield b'{"type":"turn.completed"}\n'
+
+                return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock(),
+                            stderr=Mock(read=AsyncMock(return_value=b"401 Unauthorized")))
+
+            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+                first = await instance._run_with_fallback("c1", {"channel_id": "c1"}, binding, "continue")
+                self.assertEqual(first, "(codex error) Prompt is too long")
+                self.assertIsNone(binding["session_id"])
+                for index, message in enumerate(("401 Unauthorized", "HTTP status: 503"), start=2):
+                    self.assertEqual(await instance._run_with_fallback(
+                        "c1", {"channel_id": "c1"}, binding, "continue"), f"(codex error) {message}")
+                    self.assertEqual(len(calls), index)
+                    self.assertFalse(instance.fallback_retry_after)
+                self.assertEqual(await instance._run_with_fallback(
+                    "c1", {"channel_id": "c1"}, binding, "continue"), "done")
+            self.assertEqual(calls, [str(instance.accounts["work"])] * 4 + [str(instance.accounts["personal"])])
+            self.assertEqual(binding["session_id"], "fresh")
+
+    def test_recognizes_installed_cli_error_formats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            for error, expected in (
+                ("failed at line 401", None),
+                ("failed at line 429", None),
+                ("API Error: 429", "limit"),
+                ("HTTP status: 429", "limit"),
+                ("429 Too Many Requests", "limit"),
+                ("API Error: 401", "login"),
+                ("unexpected status code: 401 Unauthorized", "login"),
+                ("HTTP status: 401", "login"),
+                ("unexpected status 502 Bad Gateway: upstream error, url: <endpoint>", "temporary"),
+                ("server_overloaded", "temporary"),
+                ("server overloaded", "temporary"),
+                ("Your access token could not be refreshed. Please log out and sign in again.", "login"),
+                ("Account credential read failed.", None),
+            ):
+                with self.subTest(error=error):
+                    self.assertEqual(instance._fallback_error(f"(codex error) {error}"), expected)
+
+    async def test_timeout_and_loose_status_text_are_not_retried(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.run_codex = AsyncMock(side_effect=bridge.CodexRunTimeout("timed out after 1800s"))
+            reply = await instance._run_with_fallback("c1", {}, {}, "hello")
+            self.assertIn("timed out after 1800s", reply)
+            instance.run_codex.assert_awaited_once()
+            self.assertIsNone(instance._fallback_error("(codex error) tool wrote 500 lines"))
+            self.assertEqual(instance._fallback_error("(codex error) API Error: overloaded_error"), "temporary")
+
+    async def test_retries_transient_errors_before_moving_and_passes_through_tool_errors(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_FALLBACK": "1", "CODEX_SESSION_CARRY": "1"}
+        ):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            seen = []
+
+            async def run(_key, frame, _binding, text):
+                account = frame["_fallback_account"]
+                if seen:
+                    self.assertIn("previous run was interrupted", text)
+                else:
+                    self.assertNotIn("previous run was interrupted", text)
+                seen.append(account)
+                if account == "work":
+                    frame["_fallback_provider_error"] = "temporary"
+                    return "(codex error) HTTP 503 Service Unavailable"
+                return "(codex error) context too long"
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock) as delay:
+                reply = await instance._run_with_fallback("c1", {}, {"session_id": "existing"}, "hello")
+            self.assertEqual(reply, "(codex error) context too long")
+            self.assertEqual(seen, ["work", "work", "work", "personal"])
+            self.assertEqual(delay.await_count, 2)
+
+    def test_global_switch_with_carry_off_releases_only_sessions_owned_by_leaving_account(self):
+        for target in ("b", "c"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp, no_api_key(), patch.dict(
+                bridge.os.environ, {"CODEX_SESSION_CARRY": "0"}
+            ):
+                instance = make_account_bridge(tmp, f"a:{tmp}/a,b:{tmp}/b,c:{tmp}/c", logged_in=("a", "b", "c"))
+                instance.bindings = {
+                    "used-fallback": {"cwd": tmp, "session_id": "on-b", "session_account": "b"},
+                    "used-default": {"cwd": tmp, "session_id": "on-a"},
+                    "used-explicit-owner": {"cwd": tmp, "session_id": "also-on-a", "session_account": "a"},
+                }
+                notice = instance._cmd_switch(target)
+                self.assertIn("2 bound session(s) released", notice)
+                self.assertIsNone(instance.bindings["used-default"]["session_id"])
+                self.assertIsNone(instance.bindings["used-explicit-owner"]["session_id"])
+                self.assertEqual(instance.bindings["used-fallback"]["session_id"], "on-b")
+                self.assertEqual(instance.bindings["used-fallback"]["session_account"], "b")
+
+    async def test_pinned_numbered_listing_survives_global_switch_and_owner_change(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.post = Mock()
+            instance.set_reaction = Mock()
+            instance.sessions_limit = 10
+            instance.warm_timers = {}
+            first = {"session_id": "first", "cwd": tmp, "last_prompt": "personal turn", "mtime": 20}
+            second = {"session_id": "second", "cwd": tmp, "last_prompt": "work turn", "mtime": 10}
+
+            def recent(_limit, root):
+                return [first] if root.parent == instance.accounts["personal"] else [second]
+
+            def find(sid, root):
+                return next((info for info in recent(10, root) if info["session_id"] == sid), None)
+
+            instance.bindings["c1"] = {"cwd": tmp, "session_id": "old", "account": "work"}
+            frame = {"channel_id": "c1"}
+            with patch.object(bridge, "recent_sessions", side_effect=recent), \
+                 patch.object(bridge, "find_session", side_effect=find):
+                await instance._run_command("c1", frame, "/sessions", "", "/sessions")
+                self.assertIn("Switched", instance._cmd_switch("personal"))
+                with patch.object(bridge, "recent_sessions", side_effect=AssertionError("must reuse listing")):
+                    self.assertIn("personal turn", instance._cmd_use("c1", "1"))
+                    self.assertEqual(instance.bindings["c1"]["session_account"], "personal")
+                    self.assertIn("work turn", instance._cmd_use("c1", "2"))
+                    self.assertEqual(instance.bindings["c1"]["session_account"], "work")
+
+    def test_numbered_listing_accepts_account_subset_after_first_use(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "0"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.bindings["c1"] = {"cwd": tmp, "session_id": "old", "session_account": "personal"}
+            instance.listings["c1"] = (frozenset({"work", "personal"}), [
+                {"session_id": "first", "account": "work"},
+                {"session_id": "second", "account": "personal"},
+            ])
+
+            def find(sid, root):
+                account = "work" if sid == "first" else "personal"
+                if root.parent == instance.accounts[account]:
+                    return {"session_id": sid, "cwd": tmp, "last_prompt": sid}
+
+            with patch.object(bridge, "find_session", side_effect=find):
+                self.assertIn("Bound to session first", instance._cmd_use("c1", "1"))
+                self.assertEqual(instance._session_lookup_accounts("c1"), ("work",))
+                self.assertIn("Bound to session second", instance._cmd_use("c1", "2"))
+            self.assertEqual(instance.bindings["c1"]["session_account"], "personal")
+
+    async def test_other_chat_and_new_binding_find_longer_copy_even_with_older_mtime(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.allowed_roots = [Path(tmp).resolve()]
+            instance.auto_worktree = False
+            instance.sessions_limit = 10
+            instance.post = Mock()
+            instance.set_reaction = Mock()
+            instance.warm_timers = {}
+            relative = "sessions/2026/12/02/rollout-test-shared.jsonl"
+            notes = [
+                {"type": "session_meta", "payload": {"id": "shared", "cwd": tmp}},
+                {"type": "event_msg", "payload": {"type": "user_message", "message": "first"}},
+                {"type": "event_msg", "payload": {"type": "user_message", "message": "later"}},
+            ]
+            old_count = 2
+            journals = {name: root / relative for name, root in instance.accounts.items()}
+            for journal in journals.values():
+                journal.parent.mkdir(parents=True)
+            encode = lambda items: "".join(json.dumps(record) + "\n" for record in items)
+            journals["work"].write_text(encode(notes[:old_count]))
+            journals["personal"].write_text(encode(notes))
+            bridge.os.utime(journals["work"], (300, 300))
+            bridge.os.utime(journals["personal"], (100, 100))
+            instance.bindings["c1"] = {"cwd": tmp, "session_id": "shared", "session_account": "personal"}
+            self.assertNotIn("c2", instance.bindings)
+            frame = {"channel_id": "c2"}
+            await instance._run_command("c2", frame, "/sessions", "", "/sessions")
+            self.assertIn('[personal] — "later"', instance.post.call_args.args[1])
+            self.assertIn('Last prompt: "later"', instance._cmd_use("c2", "shared"))
+            self.assertEqual(instance.bindings["c2"]["session_account"], "personal")
+            self.assertIn("fresh", instance._cmd_new("c2", tmp))
+            self.assertNotIn("session_account", instance.bindings["c2"])
+            self.assertIn('Last prompt: "later"', instance._cmd_use("c2", "shared"))
+            current = instance.bindings["c2"]
+            self.assertEqual(current["session_account"], "personal")
+            await instance._prepare_session_carry("c2", frame, current, "work")
+            self.assertEqual(journals["work"].read_bytes(), journals["personal"].read_bytes())
+            self.assertEqual(list(journals["work"].parent.glob("*.bak-*")), [])
+
+    async def test_sessions_and_use_keep_latest_fallback_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.sessions_limit = 10
+            instance.post = Mock()
+            instance.set_reaction = Mock()
+            instance.default_model = None
+            instance.default_sandbox = "read-only"
+            instance.tldr_default = False
+            instance.warm_timers = {}
+            instance.live = {}
+            binding = instance.bindings["c1"] = {
+                "cwd": tmp, "session_id": "shared", "session_account": "personal",
+            }
+            relative = "sessions/2026/12/02/rollout-test-shared.jsonl"
+            for name, prompt, modified in (("work", "old preview", 100), ("personal", "latest preview", 200)):
+                journal = instance.accounts[name] / relative
+                journal.parent.mkdir(parents=True)
+                records = [
+                    {"type": "session_meta", "payload": {"id": "shared", "cwd": tmp}},
+                    {"type": "event_msg", "payload": {"type": "user_message", "message": prompt}},
+                ]
+                journal.write_text("".join(json.dumps(record) + "\n" for record in records))
+                bridge.os.utime(journal, (modified, modified))
+
+            frame = {"channel_id": "c1"}
+            await instance._run_command("c1", frame, "/sessions", "", "/sessions")
+            listing = instance.post.call_args.args[1]
+            self.assertIn("[personal]", listing)
+            self.assertIn("latest preview", listing)
+            self.assertNotIn("old preview", listing)
+            self.assertEqual(len(instance.listings["c1"][1]), 1)
+            reply = instance._cmd_use("c1", "1")
+            self.assertIn("latest preview", reply)
+            binding = instance.bindings["c1"]
+            self.assertEqual(binding["session_account"], "personal")
+            status = instance._cmd_status("c1")
+            self.assertIn("Account: work", status)
+            self.assertIn("Session account: personal", status)
+            latest = (instance.accounts["personal"] / relative).read_bytes()
+            await instance._prepare_session_carry("c1", frame, binding, "work")
+            self.assertEqual((instance.accounts["work"] / relative).read_bytes(), latest)
+
+    async def test_login_failure_returns_without_repeating_turn_on_excluded_account(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(bridge.os.environ, {"CODEX_SESSION_CARRY": "1"}):
+            instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal", logged_in=("work", "personal"))
+            instance.stop_requested = set()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.post = Mock()
+            instance.fallback_limits["work"] = (time.time() + 60, True)
+            binding = {"session_id": "shared", "session_account": "personal", "fallback": True}
+            relative = "sessions/2026/12/02/rollout-test-shared.jsonl"
+            journal = instance.accounts["personal"] / relative
+            journal.parent.mkdir(parents=True)
+            journal.write_bytes(b"original\n")
+
+            async def run(_key, frame, _binding, _prompt):
+                self.assertEqual(frame["_fallback_account"], "personal")
+                with journal.open("ab") as stream:
+                    stream.write(b"one failed prompt\n")
+                frame["_fallback_provider_error"] = "login"
+                return "(codex error) 401 Unauthorized"
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            with patch.object(bridge.asyncio, "sleep", side_effect=AssertionError("login errors must return")):
+                self.assertIn("401 Unauthorized", await instance._run_with_fallback("c1", {}, binding, "hello"))
+            self.assertEqual(journal.read_bytes().count(b"one failed prompt"), 1)
+            instance.run_codex.assert_awaited_once()
+            instance.bindings["c1"] = binding
+            await instance._prepare_session_carry("c1", {}, binding, "work")
+            self.assertEqual((instance.accounts["work"] / relative).read_bytes(), journal.read_bytes())
+
+    async def test_exhausted_temporary_error_returns_instead_of_queueing_behind_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            bridge.os.environ, {"CODEX_ACCOUNT_CAPS": "work:80"}
+        ):
+            instance = make_bridge()
+            del instance.forward_to_codex
+            instance.accounts = {name: Path(tmp) / name for name in ("work", "personal")}
+            for path in instance.accounts.values():
+                path.mkdir()
+                (path / "auth.json").write_text('{"auth_mode":"chatgpt"}')
+            instance.account = "work"
+            instance.typing = Mock()
+            instance.fallback_cap_blocks = {}
+            instance.fallback_retry_after = {}
+            instance.bindings["c1"] = {"cwd": tmp, "session_id": None, "fallback": True}
+            instance.fallback_usage["work"] = {
+                "windows": [{"used_percent": 95, "resets_at": time.time() + 3 * 3600}],
+            }
+            error = "(codex error) HTTP 529 Overloaded"
+
+            async def run(_key, frame, _binding, text):
+                self.assertEqual(frame["_fallback_account"], "personal")
+                self.assertNotIn("previous run was interrupted", text)
+                frame["_fallback_provider_error"] = "temporary"
+                return error
+
+            instance.run_codex = AsyncMock(side_effect=run)
+            frame = {"channel_id": "c1", "message_id": 7, "author": {"type": "user", "id": "tom"}}
+            with patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock) as delay:
+                await instance.forward_to_codex("c1", frame, "hello")
+            self.assertEqual([call.args[0] for call in delay.await_args_list], [1, 2])
+            instance.post.assert_called_once()
+            self.assertEqual(instance.post.call_args.args[1], error)
+            self.assertEqual(instance.run_codex.await_count, 3)
+            self.assertNotIn("c1", instance.busy)
+
+    def test_fallback_status_shows_configured_account_and_session_owner(self):
+        instance = make_bridge()
+        instance.accounts = {"work": Path("/tmp/work"), "personal": Path("/tmp/personal")}
+        instance.account = "work"
+        instance.bindings["c1"] = {"cwd": "/tmp", "session_id": "old", "session_account": "personal"}
+        reply = instance._cmd_fallback("c1", "")
+        self.assertIn("Current account: work.", reply)
+        self.assertIn("Session account: personal.", reply)
+
+    def test_carry_preserves_newer_destination_when_source_is_its_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root / "source", root / "target"
+            source.write_bytes(b"first\n")
+            target.write_bytes(b"first\nnewer turn\n")
+            inode = target.stat().st_ino
+            bridge._carry_file(source, target)
+            self.assertEqual(target.read_bytes(), b"first\nnewer turn\n")
+            self.assertEqual(target.stat().st_ino, inode)
+            self.assertEqual(list(root.glob("target.bak-*")), [])
+
+    def test_session_file_backups_only_for_divergence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            target = root / "target"
+            source.write_bytes(b"first\nsecond\n")
+            target.write_bytes(b"first\n")
+            bridge._carry_file(source, target)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            inode = target.stat().st_ino
+            bridge._carry_file(source, target)
+            self.assertEqual(target.stat().st_ino, inode)
+            target.write_bytes(b"divergent\n")
+            bridge._carry_file(source, target)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(next(root.glob("target.bak-*")).read_bytes(), b"divergent\n")
+            unrelated = root / "target.bak-manual"
+            unrelated.write_bytes(b"manual")
+            for n in range(5):
+                target.write_bytes(f"older {n}".encode())
+                bridge._carry_file(source, target)
+            backups = {path.read_bytes() for path in root.glob("target.bak-*") if path != unrelated}
+            self.assertEqual(backups, {b"older 2", b"older 3", b"older 4"})
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(unrelated.read_bytes(), b"manual")
 
 
 if __name__ == "__main__":

@@ -284,29 +284,28 @@ to `CODEX_ACCOUNTS`.
 
 ```
 /switch              list the accounts, marking the active one
-/switch work         move onto "work"
+/switch <name>       change the bridge-wide default account
 /switch personal --here  move only this chat onto "personal"
 /switch --here --reset  return this chat to the bridge-wide account
 ```
 
-Plain `/switch` changes the bridge-wide account. Chats selected with `--here`
+`/switch <name>` changes the bridge-wide account. Chats pinned with `--here`
 keep their own account across later bridge-wide switches. `/status` shows the
 account this chat uses. The usage panel shows the bridge-wide account's limits
 and configured name. What you need to know:
 
-- **Sessions do not carry over.** Rollouts live inside each `CODEX_HOME`, so a
-  session started on one account cannot be resumed under another. Switching
-  releases bound session ids for chats using the bridge-wide account; their next message starts a fresh
-  Codex session *in the same directory*, keeping its `/model`, `/sandbox`,
-  `/tldr` and worktree settings. Conversation history does not transfer — but
-  Codex can read the channel's own earlier messages when you ask it to, see
-  [Reading earlier messages](#reading-earlier-messages).
-  The same release happens for unpinned chats on start-up when the bridge comes up on a different
-  account than it shut down on — reordering or renaming `CODEX_ACCOUNTS`, or
-  adding it for the first time — so an edit to `.env` cannot leave channels
-  pointing at sessions the new account cannot see.
-- **Finish your runs first.** `/switch` refuses while any run is in flight —
-  wait, or `/stop`. A run already started keeps the account it started on.
+- **Session carry is experimental.** Set `CODEX_SESSION_CARRY=1` to copy the
+  rollout on the next turn after an account change. The default keeps the
+  existing fresh-session behavior for manual switches. With carry off, a
+  bridge-wide switch releases unpinned sessions owned by the account being
+  left. Startup also releases unpinned sessions when it switches to a
+  different account directory. For automatic fallback, an existing session
+  stays on its owning account while carry is disabled. Cross-account resume
+  still needs verification with real accounts.
+- **Thread switches wait for an idle thread.** Finish its current run or
+  use `/stop` first. With carry disabled, a bridge-wide switch requires all
+  runs to finish. With carry enabled, active runs finish on the account
+  they started on.
 - **The target must be signed in.** `/switch` checks for `auth.json` and tells
   you the exact `codex login` command if it's missing, rather than letting every
   later run fail. The exception is `OPENAI_API_KEY`: Codex accepts a key from the
@@ -328,6 +327,32 @@ Be aware that spreading work across several ChatGPT subscriptions to get past
 one account's limits may conflict with OpenAI's terms depending on how those
 accounts are held — a personal plan plus a separate work/business seat is not
 the same situation as two personal plans.
+
+### Fallback
+
+Enable the bridge default with `CODEX_FALLBACK=1`. The selected
+account is tried first, then the remaining configured accounts in order.
+Use `/fallback work,personal --here` for a thread-specific order, and
+`/fallback off --here` or `/fallback on --here` to toggle it. `/fallback`
+shows the order, caps and last known usage.
+A thread pinned with `/switch <account> --here` keeps using that account unless
+you enable fallback or set an order in the thread. With session carry disabled,
+existing sessions and forks stay on their owning account and ignore soft usage
+caps. Forks inherit the parent chat’s fallback setting.
+If a failed turn moves,
+the fallback account can see the original message in the session and again
+in the retry prompt with a note about partial work.
+
+
+Set `CODEX_ACCOUNT_CAPS=work:90,personal:80` for a cap on every usage
+window, or `work:5h=90/week=95,personal:80` for per-window caps. Use
+`/fallback cap personal 80` to override all usage windows for that account from chat. Use
+`/fallback cap personal reset` to restore the configured caps. Caps
+apply before a turn. A turn that crosses a cap can finish. When no account
+can run an interactive turn, the bridge reports the known reset times
+immediately. Resend the message when an account is available. Scheduled turns can bypass soft caps. The primary becomes eligible again after its reset or
+after usage falls below its cap by 10 percentage points.
+
 
 ## Reading earlier messages
 

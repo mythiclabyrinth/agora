@@ -322,23 +322,14 @@ Then configure ordered `name:path` pairs in the bridge `.env` and restart:
 CLAUDE_ACCOUNTS=work:~/.claude,personal:~/.claude-personal
 ```
 
-Use `/switch` to list them and `/switch personal` to change the bridge-wide
-account. `/switch personal --here` changes only the current chat;
-`/switch --here --reset` returns it to the bridge-wide account. A later plain
-`/switch` leaves chats with their own account in place. The usage panel shows
-the bridge-wide account's limits and configured name, while `/status` shows
-this chat's account. Switching is refused while a turn or background follow-up is alive and
-when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or
-`CLAUDE_CODE_OAUTH_TOKEN` would override directory-scoped OAuth. The target is
-checked with `claude auth status --json` before anything changes. A successful
-switch releases session ids for unpinned chats because sessions are account-local, but retains each
-channel's directory, model, permissions, TL;DR and worktree settings. The usage
-panel is cleared immediately and refreshed from the new account.
-
-The fresh session starts with no memory of the conversation, and the bridge does
-not replay one into it — but Claude is told it can read the earlier messages and
-will fetch them when you ask ("catch up on this thread first"). See
-[Reading earlier messages](#reading-earlier-messages).
+Use `/switch` to list accounts, `/switch <name>` to change the bridge-wide
+default, and `/switch personal --here` to change this chat's account.
+`/switch --here --reset` resumes following the bridge default. A bridge-wide
+change applies to unpinned chats on their next message. The bridge-wide
+switch requires all turns and background children to finish. Credential
+overrides such as `ANTHROPIC_API_KEY` also prevent account switching.
+A move carries the session ID, its project artifacts and the bridge's session
+tool approvals. The usage panel shows the bridge-wide account.
 
 The active account and its resolved config directory are persisted. On restart,
 sessions are released only after a changed target directory is confirmed usable;
@@ -350,6 +341,31 @@ returning to this version restores them.
 
 Without `CLAUDE_ACCOUNTS`, behavior stays single-account at
 `$CLAUDE_CONFIG_DIR` or `~/.claude`.
+
+### Fallback
+
+Enable the bridge default with `CLAUDE_FALLBACK=1`. The selected
+account is tried first, then the remaining configured accounts in order.
+Use `/fallback work,personal --here` for a thread-specific order, and
+`/fallback off --here` or `/fallback on --here` to toggle it. `/fallback`
+shows the order, caps and last known usage.
+A thread pinned with `/switch <account> --here` keeps using that account unless
+you enable fallback or set an order in the thread. Forks inherit the parent
+chat’s fallback setting. If a failed turn moves,
+the fallback account can see the original message in the session and again
+in the retry prompt with a note about partial work.
+
+
+Set `CLAUDE_ACCOUNT_CAPS=work:90,personal:80` for a cap on the overall five-hour and weekly
+windows, or `work:5h=90/week=95,personal:80` for separate caps. Use
+`/fallback cap personal 80` to override both overall windows for that account from chat. Use
+`/fallback cap personal reset` to restore the configured caps. Caps
+apply before a turn. A turn that crosses a cap can finish. When no account
+can run an interactive turn, the bridge reports the known reset times
+immediately. Resend the message when an account is available. Claude scheduled posts can bypass soft caps. With limit deferral enabled,
+posts that hit hard limits can be rescheduled. The primary becomes eligible again after its reset or
+after usage falls below its cap by 10 percentage points.
+
 
 ## Reading earlier messages
 

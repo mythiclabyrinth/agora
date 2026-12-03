@@ -747,15 +747,27 @@ BACKGROUND_SYSTEM_PROMPT = (
 # killing a live child (and any turn injected into it) to apply it sooner costs
 # more than it buys — run_claude's fingerprint check applies it on the next spawn.
 REBINDING_COMMANDS = frozenset({"/use", "/new", "/worktree", "/model",
-                                "/permissions", "/switch"})
+                                "/permissions", "/switch", "/fallback"})
 BRIDGE_COMMANDS = frozenset({"/commands", "/sessions", "/use", "/new",
                              "/worktree", "/worktrees", "/model",
-                             "/permissions", "/tldr", "/switch", "/stop",
+                             "/permissions", "/tldr", "/switch", "/fallback", "/stop",
                              "/status"})
 
 CLAUDE_CREDENTIAL_OVERRIDES = (
     "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
 )
+
+
+class SessionPathOutsideAccount(OSError):
+    """The source or destination journal is outside the configured session folder."""
+
+
+class SessionCarryRejected(OSError):
+    """The source journal or its artifacts cannot be copied safely."""
+
+
+class SourceJournalMissing(OSError):
+    """The account being left has no journal for the bound session."""
 
 
 class RunStopped(Exception):
@@ -771,6 +783,7 @@ class CompactionDeferred(Exception):
 # Why a held child was retired when its conversation was rebound. Named because
 # the channel notice keys off it and _stopped_message prints it.
 BINDING_CHANGED = "the binding changed"
+FALLBACK_ACCOUNT_FAILED = "the account failed and the turn is moving to a fallback"
 # Why one was retired because it could not read a new message's files.
 ATTACHMENTS_UNREADABLE = "the running process could not read a new message's files"
 
@@ -926,11 +939,16 @@ def credential_overrides() -> list[str]:
     return overrides
 
 
-def account_email(config_dir: Path) -> str | None:
-    """Read non-secret account metadata for /switch's local account label."""
+def _account_metadata_paths(config_dir: Path) -> list[Path]:
     candidates = [config_dir / ".claude.json"]
     if config_dir == (Path.home() / ".claude").resolve():
         candidates.append(Path.home() / ".claude.json")
+    return candidates
+
+
+def account_email(config_dir: Path) -> str | None:
+    """Read non-secret account metadata for /switch's local account label."""
+    candidates = _account_metadata_paths(config_dir)
     raw = None
     for path in candidates:
         try:
@@ -1032,6 +1050,8 @@ HELP = """Bridge commands (plain text + other Claude slash cmds are forwarded):
 /switch [account] - list Claude accounts, or move every unpinned chat onto one
 /switch <account> --here - use an account only in this chat
 /switch --here --reset - return this chat to the bridge-wide account
+/fallback [on|off|a,b] --here - show or configure account fallback
+/fallback cap <account> <pct|reset> - set or reset an account usage cap
 /stop - cancel the run in flight on this channel
 /status - show the current binding
 /commands - this message"""
@@ -1166,6 +1186,7 @@ def _scan_session_file(path: Path) -> dict | None:
         "cwd": cwd or "?",
         "last_prompt": last_prompt,
         "mtime": path.stat().st_mtime,
+        "journal_path": path,
     }
 
 
@@ -1184,6 +1205,88 @@ def recent_sessions(limit: int, projects_dir: Path | None = None) -> list[dict]:
         if info:
             out.append(info)
     return out
+
+
+def _carry_file(source: Path, target: Path) -> None:
+    """Publish a complete session file, retaining divergent local history."""
+    if (source.is_symlink() or not source.is_file() or target.is_symlink()
+            or (target.exists() and not target.is_file())):
+        raise OSError("session paths must be regular files")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    prefix = False
+    if target.exists():
+        with source.open("rb") as origin, target.open("rb") as existing:
+            while chunk := existing.read(1024 * 1024):
+                source_chunk = origin.read(len(chunk))
+                if source_chunk != chunk:
+                    if chunk.startswith(source_chunk):
+                        return  # The destination has all source bytes and a newer tail.
+                    break
+            else:
+                prefix = True
+                if not origin.read(1):
+                    return
+    with tempfile.TemporaryDirectory(prefix=".carry-", dir=target.parent) as stage:
+        pending = Path(stage) / target.name
+        base = target if prefix else source
+        _clone_session_file(base, pending)
+        if prefix:
+            with source.open("rb") as origin, pending.open("ab") as output:
+                origin.seek(pending.stat().st_size)
+                shutil.copyfileobj(origin, output)
+        elif target.exists():
+            backup = target.with_name(f"{target.name}.bak-{time.time_ns()}")
+            _clone_session_file(target, backup)
+        os.replace(pending, target)
+        if not prefix:
+            backup_prefix = f"{target.name}.bak-"
+            backups = {
+                int(suffix): path for path in target.parent.iterdir()
+                if path.name.startswith(backup_prefix)
+                and re.fullmatch(r"[0-9]+", suffix := path.name.removeprefix(backup_prefix))
+                and path.is_file() and not path.is_symlink()
+            }
+            for timestamp in sorted(backups, reverse=True)[3:]:
+                try:
+                    backups[timestamp].unlink(missing_ok=True)
+                except OSError as error:
+                    log(f"could not remove old session backup: {error}")
+
+
+
+def _is_strict_journal_prefix(older: Path | None, newer: Path | None) -> bool:
+    if older is None or newer is None:
+        return False
+    try:
+        with older.open("rb") as prefix, newer.open("rb") as full:
+            if os.fstat(prefix.fileno()).st_size >= os.fstat(full.fileno()).st_size:
+                return False
+            while chunk := prefix.read(1024 * 1024):
+                if full.read(len(chunk)) != chunk:
+                    return False
+            return bool(full.read(1))
+    except OSError:
+        return False
+
+
+def _newest_session_copy(copies: list[dict]) -> dict | None:
+    # Eliminate ancestors first. An unrelated copy can have an mtime between
+    # those of a prefix and its descendant.
+    maximal = [
+        info for info in copies
+        if not any(_is_strict_journal_prefix(info.get("journal_path"), other.get("journal_path"))
+                   for other in copies if other is not info)
+    ]
+    return max(maximal or copies, key=lambda info: info.get("mtime", 0), default=None)
+
+
+def _clone_session_file(source: Path, target: Path) -> None:
+    if sys.platform == "darwin":
+        result = subprocess.run(
+            ["/bin/cp", "-c", str(source), str(target)], capture_output=True)
+        if result.returncode == 0:
+            return
+    shutil.copy2(source, target)
 
 
 def find_session(session_id: str, projects_dir: Path | None = None) -> dict | None:
@@ -1276,7 +1379,8 @@ def format_sessions(sessions: list[dict]) -> str:
         if len(prompt) > 90:
             prompt = prompt[:90] + "…"
         proj = Path(s["cwd"]).name if s["cwd"] != "?" else "?"
-        lines.append(f'{i}. {proj} — "{prompt}" ({_age(s["mtime"])})')
+        account = f" [{s['account']}]" if s.get("show_account") else ""
+        lines.append(f'{i}. {proj}{account} — "{prompt}" ({_age(s["mtime"])})')
     lines.append("\nReply /use <n> to bind this channel to a session.")
     return "\n".join(lines)
 
@@ -1440,6 +1544,10 @@ class Bridge:
         self.auto_worktree = args.auto_worktree
         self.multi_account_configured = bool((args.accounts or "").strip())
         self.accounts = parse_accounts(args.accounts)
+        baseline = self._account_features(next(iter(self.accounts.values())))
+        for name, config in list(self.accounts.items())[1:]:
+            if self._account_features(config) != baseline:
+                log(f"Claude configuration differs for {name!r}: check MCP servers, plugins and CLAUDE.md")
         self.account = next(iter(self.accounts))
         self.account_epoch = 0
         self.state_file = Path(args.state_file)
@@ -1548,6 +1656,10 @@ class Bridge:
         self._previous_config_dir: Path | None = self.config_dir
         self._saved_account: str | None = self.account
         self._saved_warm_compacted_sizes: dict[str, tuple[str, int]] = {}
+        self.fallback_cap_blocks = {}
+        self.fallback_retry_after = {}
+        self.fallback_cap_overrides = {}
+        self._saved_account_paths = {}
         try:
             raw = json.loads(self.state_file.read_text())
         except (OSError, json.JSONDecodeError):
@@ -1557,7 +1669,9 @@ class Bridge:
         bindings = raw.get("bindings") if raw.get("_v") == 2 else raw
         if isinstance(bindings, dict):
             for binding in bindings.values():
-                if isinstance(binding, dict) and binding.get("session_id") is None:
+                if not isinstance(binding, dict):
+                    continue
+                if binding.get("session_id") is None:
                     # Older state may contain a grant made before an ID existed.
                     # It cannot authorize a new process after restart.
                     binding.pop("session_allows", None)
@@ -1570,12 +1684,29 @@ class Bridge:
                         and isinstance(value[1], int) and not isinstance(value[1], bool)
                         and value[1] > 0 and binding.get("session_id") == value[0]):
                     self._saved_warm_compacted_sizes[key] = (value[0], value[1])
+            saved_paths = raw.get("account_paths")
+            if isinstance(saved_paths, dict):
+                self._saved_account_paths = {
+                    name: Path(path).expanduser().resolve()
+                    for name, path in saved_paths.items()
+                    if isinstance(name, str) and isinstance(path, str) and path
+                }
             saved = raw.get("account")
             saved_dir = raw.get("config_dir")
             self._saved_account = saved if isinstance(saved, str) else None
             if isinstance(saved_dir, str):
                 self._previous_config_dir = Path(saved_dir).expanduser().resolve()
+            if isinstance(saved, str) and isinstance(saved_dir, str):
+                self._saved_account_paths.setdefault(saved, self._previous_config_dir)
             self.account = self._resolve_account(saved, self._previous_config_dir)
+            saved_caps = raw.get("fallback_caps")
+            if isinstance(saved_caps, dict):
+                self.fallback_cap_overrides = {
+                    name: {"any": values["any"]}
+                    for name, values in saved_caps.items()
+                    if name in self.accounts and isinstance(values, dict)
+                    and type(values.get("any")) is int and 0 <= values["any"] <= 100
+                }
             return raw["bindings"]
         # A flat legacy state was written using Claude's ordinary config dir.
         self._previous_config_dir = default_claude_config_dir()
@@ -1587,6 +1718,8 @@ class Bridge:
         account = self.account if self._account_state_valid else self._saved_account
         config_dir = self.config_dir if self._account_state_valid else self._previous_config_dir
         payload = json.dumps({
+            "fallback_caps": getattr(self, "fallback_cap_overrides", {}),
+            "account_paths": {name: str(path) for name, path in self.accounts.items()},
             "_v": 2, "account": account,
             "config_dir": str(config_dir) if config_dir is not None else None,
             "bindings": {
@@ -1636,12 +1769,55 @@ class Bridge:
         if tools:
             binding["session_allows"] = {"session_id": session_id, "tools": list(tools)}
 
+    def _account_alias_for_saved_path(self, name: str) -> str | None:
+        saved_path = getattr(self, "_saved_account_paths", {}).get(name)
+        if saved_path is None and name == DEFAULT_ACCOUNT:
+            saved_path = default_claude_config_dir()
+        return next((candidate for candidate, path in self.accounts.items() if path == saved_path), None)
+
     def _release_missing_pins(self) -> bool:
         changed = False
         for binding in self.bindings.values():
+            if not isinstance(binding, dict):
+                continue
+            for field in ("session_account", "account"):
+                name = binding.get(field)
+                if isinstance(name, str) and name not in self.accounts:
+                    replacement = self._account_alias_for_saved_path(name)
+                    if replacement is not None:
+                        binding[field] = replacement
+                        changed = True
+            fallback = binding.get("fallback")
+            if isinstance(fallback, list):
+                names = []
+                for name in fallback:
+                    if not isinstance(name, str):
+                        continue
+                    resolved = name if name in self.accounts else self._account_alias_for_saved_path(name)
+                    if resolved is not None and resolved not in names:
+                        names.append(resolved)
+                if names:
+                    binding["fallback"] = names
+                    changed |= names != fallback
+                else:
+                    binding.pop("fallback")
+                    changed = True
+            elif "fallback" in binding and not isinstance(fallback, bool):
+                binding.pop("fallback")
+                changed = True
+            if isinstance(binding, dict) and "session_account" in binding:
+                owner = binding["session_account"]
+                if not isinstance(owner, str) or owner not in self.accounts:
+                    binding.pop("session_account")
+                    binding["session_id"] = None
+                    binding.pop("session_allows", None)
+                    binding.pop("_fork_source", None)
+                    binding.pop("roster_note", None)
+                    changed = True
             if isinstance(binding, dict) and binding.get("account") and binding["account"] not in self.accounts:
                 log(f"binding names missing account {binding['account']!r}; releasing its session")
                 binding.pop("account", None)
+                binding.pop("session_account", None)
                 binding["session_id"] = None
                 binding.pop("session_allows", None)
                 binding.pop("_fork_source", None)
@@ -1676,6 +1852,10 @@ class Bridge:
             log(f"binding names missing account {name!r}; using {self.account!r}")
         return name if name in self.accounts else self.account
 
+    def session_account(self, binding: dict | None) -> str:
+        owner = (binding or {}).get("session_account")
+        return owner if isinstance(owner, str) and owner in self.accounts else self.binding_account(binding)
+
     def switch_binding(self, key: str) -> dict | None:
         """Return this chat's settings, inheriting a new thread's parent settings."""
         if key in self.bindings:
@@ -1685,7 +1865,7 @@ class Bridge:
         if not parent:
             return None
         binding = {"session_id": None, "cwd": parent["cwd"]}
-        for field in ("model", "permission_mode", "tldr", "worktree", "account"):
+        for field in ("model", "permission_mode", "tldr", "worktree", "account", "fallback"):
             if field in parent:
                 binding[field] = parent[field]
         return binding
@@ -1693,8 +1873,11 @@ class Bridge:
     def projects_dir_for(self, account: str) -> Path:
         return self.accounts[account] / "projects"
 
-    def auth_problem_for(self, key: str) -> str | None:
-        account = self.binding_account(self.switch_binding(key))
+    def _session_projects(self, binding: dict | None) -> Path:
+        return self.projects_dir_for(self.session_account(binding))
+
+    def auth_problem_for(self, key: str, *, account: str | None = None) -> str | None:
+        account = account or self.binding_account(self.switch_binding(key))
         return getattr(self, "account_auth_problems", {}).get(account) or (getattr(self, "account_auth_problem", None) if account == self.account else None)
 
     def child_env(self, account: str | None = None) -> dict[str, str]:
@@ -1762,10 +1945,15 @@ class Bridge:
             self.account_auth_problems[self.account] = self.account_auth_problem
             log(f"warning: {self.account_auth_problem}")
             return
-        if self._previous_config_dir == self.config_dir:
+        previous = self._previous_config_dir
+        self._previous_config_dir = self.config_dir
+        self._account_state_valid = True
+        self.account_auth_problem = None
+        self.account_auth_problems.pop(self.account, None)
+        if previous == self.config_dir:
             return
         dropped = self._drop_bound_sessions()
-        log(f"state moved from {self._previous_config_dir} to {self.config_dir}; "
+        log(f"state moved from {previous} to {self.config_dir}; "
             f"released {dropped} session(s) from the previous account")
 
     # ------------------------------------------------------------ frames
@@ -1782,7 +1970,11 @@ class Bridge:
             prefix = "unrecognised" if kind == "status" else "unusable"
             log(f"{prefix} rate_limit_info: {detail}")
 
-    def capture_usage(self, event: dict) -> None:
+    def capture_usage(self, event: dict, account: str | None = None) -> None:
+        account = account or getattr(self, "account", "default")
+        last_usage = (getattr(self, "last_usage_frame", None)
+                      if account == getattr(self, "account", "default")
+                      else self.fallback_usage.get(account))
         info = event.get("rate_limit_info") or {}
         if not isinstance(info, dict):
             return
@@ -1825,7 +2017,8 @@ class Bridge:
         if status == "rejected" and limited_until is None:
             candidates = []
             now_s = time.time()
-            for key, value in raw_windows.items():
+            for key in ("five_hour", "seven_day"):
+                value = raw_windows.get(key)
                 if not isinstance(value, dict):
                     continue
                 used, reset = value.get("utilization"), value.get("resetsAt")
@@ -1835,27 +2028,30 @@ class Bridge:
                     candidates.append((int(reset), str(key)))
             if candidates:
                 limited_until, limited_window = max(candidates)
-        if status == "rejected" and limited_until is None and self.last_usage_frame:
-            previous_until = self.last_usage_frame.get("limited_until")
+        if status == "rejected" and limited_until is None and last_usage:
+            previous_until = last_usage.get("limited_until")
             if isinstance(previous_until, int) and previous_until > time.time():
                 limited_until = previous_until
-                limited_window = self.last_usage_frame.get("limited_window")
+                limited_window = last_usage.get("limited_window")
         if status == "rejected" and limited_until is None:
             self._warn_usage_shape("rejected", f"rejected with unusable rateLimitType={limited_window!r}")
         if not windows and limited_until is None:
             return
-        if not windows and self.last_usage_frame:
-            windows = self.last_usage_frame.get("windows", [])
-        self.last_usage_frame = {
+        if not windows and last_usage:
+            windows = last_usage.get("windows", [])
+        last_usage = {
             "type": "usage_update", "agent_id": self.agent_id, "provider": "claude",
-            "account": getattr(self, "account", "default"),
+            "account": account,
             "availability": "available", "captured_at": time.time(), "windows": windows,
         }
         if limited_until is not None:
-            self.last_usage_frame["limited_until"] = limited_until
+            last_usage["limited_until"] = limited_until
             if limited_window is not None:
-                self.last_usage_frame["limited_window"] = limited_window
-        self.send(self.last_usage_frame)
+                last_usage["limited_window"] = limited_window
+        self.fallback_usage[account] = last_usage
+        if account == getattr(self, "account", "default"):
+            self.last_usage_frame = last_usage
+            self.send(last_usage)
 
     def clear_expired_limit(self, *, successful_turn: bool = False, emit: bool = True) -> None:
         frame = getattr(self, "last_usage_frame", None)
@@ -1865,6 +2061,7 @@ class Bridge:
             self.last_usage_frame = {k: v for k, v in frame.items()
                                      if k not in ("limited_until", "limited_window")}
             self.last_usage_frame["captured_at"] = time.time()
+            self.fallback_usage[getattr(self, "account", "default")] = self.last_usage_frame
             if emit:
                 self.send(self.last_usage_frame)
 
@@ -1895,20 +2092,42 @@ class Bridge:
                 await proc.wait()
         if epoch != getattr(self, "account_epoch", 0):
             return
-        self.clear_expired_limit(emit=False)
+        account = getattr(self, "account", "default")
+        cached = self.fallback_usage.get(account)
+        current = self.last_usage_frame
+        limits = cached or current or {}
+        snapshot = current
+        if not windows and cached and (not current or current.get("availability") == "unavailable"):
+            snapshot = {**(current or {
+                "type": "usage_update", "agent_id": self.agent_id, "account": account,
+                "provider": "claude", "availability": "unavailable", "windows": [],
+                "captured_at": time.time(),
+            }), **{field: cached[field] for field in ("limited_until", "limited_window") if field in cached}}
         if windows:
-            limited = self.last_usage_frame or {}
-            self.last_usage_frame = {
-                "type": "usage_update", "agent_id": self.agent_id,
-                "account": getattr(self, "account", "default"),
+            snapshot = {
+                "type": "usage_update", "agent_id": self.agent_id, "account": account,
                 "provider": "claude", "availability": "available",
                 "captured_at": time.time(), "windows": windows,
+                **{field: limits[field] for field in ("limited_until", "limited_window") if field in limits},
             }
-            for key in ("limited_until", "limited_window"):
-                if key in limited:
-                    self.last_usage_frame[key] = limited[key]
-        if self.last_usage_frame:
-            self.send(self.last_usage_frame)
+        if snapshot:
+            self.last_usage_frame = snapshot
+            self.clear_expired_limit(emit=False)
+            if not windows and cached is not None:
+                limit_fields = ("limited_until", "limited_window")
+                self.fallback_usage[account] = {
+                    **{key: value for key, value in cached.items() if key not in limit_fields},
+                    **{key: self.last_usage_frame[key] for key in limit_fields if key in self.last_usage_frame},
+                }
+            else:
+                self.fallback_usage[account] = self.last_usage_frame
+            visible = dict(self.last_usage_frame)
+            reset = self._known_limit_reset(account)
+            if reset > time.time():
+                visible["limited_until"] = reset
+                if reset != self.last_usage_frame.get("limited_until"):
+                    visible.pop("limited_window", None)
+            self.send(visible)
 
     def clear_usage(self) -> None:
         self.last_usage_frame = {
@@ -2301,7 +2520,8 @@ class Bridge:
                  "unresolved error messages. Drop resolved dead ends and tool "
                  "output already acted on.")
         started = time.time()
-        if self.auth_problem_for(key) or key in self.busy or self.pending_turns.get(key):
+        owner = self.session_account(self.switch_binding(key))
+        if self.auth_problem_for(key, account=owner) or key in self.busy or self.pending_turns.get(key):
             raise CompactionDeferred
         if await self.forward_to_claude(key, frame, "/compact " + focus) is False:
             queue = self.pending_turns.get(key, [])
@@ -2316,7 +2536,7 @@ class Bridge:
         for candidate in dict.fromkeys((current_sid, sid)):
             if candidate:
                 after = await asyncio.to_thread(
-                    compacted_tokens, candidate, self.projects_dir_for(self.binding_account(self.switch_binding(key))), started)
+                    compacted_tokens, candidate, self._session_projects(self.switch_binding(key)), started)
                 if after is not None:
                     break
         return after if after is not None and after < before else None
@@ -2367,8 +2587,10 @@ class Bridge:
                     or self.pending_questions.get(key)
                     or binding.get("session_id") != sid or binding.get("_fork_source")):
                 return
+            if self._select_run_account(key, binding, {"_auto_compact": True})[0] is None:
+                return
             info = await asyncio.to_thread(
-                cold_resume_info, sid, self.projects_dir_for(self.binding_account(binding)),
+                cold_resume_info, sid, self._session_projects(binding),
                 self.auto_compact_tokens, min_idle=0)
             fresh_proc = self.procs.get(key)
             fresh_live = self.live.get(key)
@@ -2421,8 +2643,10 @@ class Bridge:
             if self.cold_compact_failures.get(key, (sid, 0))[1] >= 2:
                 return False
             activity = self.run_generation.get(key, 0)
+            if self._select_run_account(key, binding, {"_auto_compact": True})[0] is None:
+                return False
             info = await asyncio.to_thread(
-                cold_resume_info, sid, self.projects_dir_for(self.binding_account(binding)), self.auto_compact_tokens)
+                cold_resume_info, sid, self._session_projects(binding), self.auto_compact_tokens)
             if (self.run_generation.get(key, 0) != activity or key in self.busy
                     or self.pending_turns.get(key)
                     or (self.bindings.get(key) or {}).get("session_id") != sid):
@@ -2614,18 +2838,27 @@ class Bridge:
         elif cmd == "/sessions":
             limit = int(rest) if rest.isdigit() else self.sessions_limit
             epoch = self.account_epoch
-            account = self.binding_account(self.switch_binding(key))
-            sessions = await asyncio.to_thread(recent_sessions, limit, self.projects_dir_for(account))
-            if epoch != self.account_epoch or account != self.binding_account(self.switch_binding(key)):
-                self.post(frame, f"Switched to {self.binding_account(self.switch_binding(key))} while listing — run /sessions again.")
+            binding = self.switch_binding(key)
+            effective_account = self.binding_account(binding)
+            owner = self.session_account(binding)
+            accounts = self._session_lookup_accounts(key)
+            sessions = await asyncio.to_thread(self._recent_sessions_on_accounts, accounts, limit)
+            current = self.switch_binding(key)
+            current_account = self.binding_account(current)
+            if (epoch != self.account_epoch or current_account != effective_account
+                    or self.session_account(current) != owner or accounts != self._session_lookup_accounts(key)):
+                if epoch != self.account_epoch or current_account != effective_account:
+                    notice = f"Switched to {current_account} while listing — run /sessions again."
+                else:
+                    notice = "The session account changed while listing — run /sessions again."
+                self.post(frame, notice)
                 self.set_reaction(frame, "✅", remember=False)
                 return
-            self.listings[key] = (account, sessions)
+            self.listings[key] = (frozenset(accounts), sessions)
             self.post(frame, format_sessions(sessions))
         elif cmd == "/use":
             self.post(frame, await asyncio.to_thread(
-                self._cmd_use, key, rest, self.account_epoch,
-                self.binding_account(self.switch_binding(key))))
+                self._cmd_use, key, rest, self.account_epoch, self._session_lookup_accounts(key)))
         elif cmd == "/new":
             self.post(frame, await asyncio.to_thread(self._cmd_new, key, rest))
         elif cmd == "/worktree":
@@ -2638,6 +2871,8 @@ class Bridge:
             self.post(frame, self._cmd_permissions(key, rest))
         elif cmd == "/tldr":
             self.post(frame, self._cmd_tldr(key, rest))
+        elif cmd == "/fallback":
+            self.post(frame, self._cmd_fallback(key, rest))
         elif cmd == "/switch":
             self.post(frame, await self._cmd_switch(rest, key))
         elif cmd == "/stop":
@@ -2652,7 +2887,10 @@ class Bridge:
         elif (self.bindings.get(key) or {}).get("session_id") != previous_sid:
             self._cancel_warm_timer(key)
             self._schedule_warm_timer(key, frame)
-        if cmd in REBINDING_COMMANDS:
+        changes_binding = cmd not in {"/fallback", "/switch"} or bool(rest.strip())
+        if cmd == "/fallback" and rest.lower().split(maxsplit=1)[:1] == ["cap"]:
+            changes_binding = False
+        if cmd in REBINDING_COMMANDS and changes_binding:
             # Retire a held child *now*, not when the next message happens to
             # arrive. run_claude checks the same fingerprint, but that only runs
             # when someone writes again: a user who lowers privilege and then
@@ -2665,39 +2903,90 @@ class Bridge:
 
     # ---------------------------------------------------------- commands
 
-    def _set_binding(self, key: str, session_id: str | None, cwd: str) -> None:
+    def _session_lookup_accounts(self, key: str) -> tuple[str, ...]:
+        binding = self.switch_binding(key)
+        accounts = (self.session_account(binding), self.binding_account(binding))
+        return tuple(dict.fromkeys((*accounts, *self.accounts)))
+
+    def _recent_sessions_on_accounts(self, accounts: tuple[str, ...], limit: int) -> list[dict]:
+        entries = [{**info, "account": account, "show_account": len(accounts) > 1}
+                   for account in accounts for info in recent_sessions(limit, self.projects_dir_for(account))]
+        groups = {}
+        for info in entries:
+            groups.setdefault(info["session_id"], []).append(info)
+        if len(accounts) > 1:
+            for sid, copies in groups.items():
+                present = {info["account"] for info in copies}
+                for account in accounts:
+                    if account not in present and (info := find_session(sid, self.projects_dir_for(account))):
+                        copies.append({**info, "account": account, "show_account": True})
+        winners = [_newest_session_copy(copies) for copies in groups.values()]
+        return sorted((info for info in winners if info is not None),
+                      key=lambda info: info["mtime"], reverse=True)[:limit]
+
+    def _find_session_on_accounts(self, accounts: tuple[str, ...], session_id: str) -> dict | None:
+        copies = [{**info, "account": account} for account in accounts
+                  if (info := find_session(session_id, self.projects_dir_for(account))) is not None]
+        return _newest_session_copy(copies)
+
+    def _set_binding(self, key: str, session_id: str | None, cwd: str, *,
+                     session_account: str | None = None) -> None:
         """Write session/cwd for a channel, keeping any model/permission overrides."""
         prev = self.switch_binding(key) or {}
         binding: dict = {"session_id": session_id, "cwd": cwd}
-        for k in ("model", "permission_mode", "tldr", "account"):
+        for k in ("model", "permission_mode", "tldr", "account", "fallback"):
             if k in prev:
                 binding[k] = prev[k]
+        if session_id:
+            if session_account is not None:
+                binding["session_account"] = session_account
+            elif (self.bindings.get(key) or {}).get("session_id") == session_id:
+                binding["session_account"] = self.session_account(prev)
         self.bindings[key] = binding
         self._save_state()
 
     def _cmd_use(self, key: str, arg: str, epoch: int | None = None,
-                 account: str | None = None) -> str:
+                 accounts: tuple[str, ...] | None = None) -> str:
+        """Bind the newest visible copy, retaining its owning account."""
         if not arg:
             return "Usage: /use <n from /sessions | session-id>"
-        account = account or self.binding_account(self.switch_binding(key))
-        projects_dir = self.projects_dir_for(account)
+        accounts = accounts or self._session_lookup_accounts(key)
+        binding = self.bindings.get(key)
+        settings = self.switch_binding(key)
+        account = self.binding_account(settings)
+        owner = self.session_account(settings)
+        session_id = (settings or {}).get("session_id")
         if arg.isdigit():
             saved = self.listings.get(key)
-            listing = (saved[1] if isinstance(saved, tuple) and saved[0] == account
-                       else saved if isinstance(saved, list) else recent_sessions(
-                           self.sessions_limit, projects_dir))
+            listing_key = frozenset(accounts)
+            if isinstance(saved, tuple) and saved[0] != listing_key:
+                return "The session accounts changed after listing. Run /sessions again."
+            listing = (saved[1] if isinstance(saved, tuple) and saved[0] == listing_key
+                       else saved if isinstance(saved, list) and len(accounts) == 1
+                       else self._recent_sessions_on_accounts(accounts, self.sessions_limit))
             idx = int(arg) - 1
             if not 0 <= idx < len(listing):
                 return f"No session #{arg} — run /sessions first."
             info = listing[idx]
+            if info.get("account", accounts[0]) not in self.accounts:
+                return "That session's account is no longer configured. Run /sessions again."
+            if len(accounts) > 1:
+                info = self._find_session_on_accounts(accounts, info["session_id"])
         else:
-            info = find_session(arg, projects_dir)
-            if not info:
-                return f"Session {arg} not found under {projects_dir}."
-        if (epoch is not None and epoch != self.account_epoch) or account != self.binding_account(self.switch_binding(key)):
-            return (f"Switched to {self.binding_account(self.switch_binding(key))} while looking that session up — "
-                    "it belongs to the previous account. Run /sessions again.")
-        self._set_binding(key, info["session_id"], info["cwd"])
+            info = self._find_session_on_accounts(accounts, arg)
+        current = self.switch_binding(key)
+        current_account = self.binding_account(current)
+        if epoch is not None and epoch != self.account_epoch:
+            return "The account changed while looking that session up. Try again."
+        if (self.bindings.get(key) is not binding or current_account != account
+                or (current or {}).get("session_id") != session_id
+                or self.session_account(current) != owner or accounts != self._session_lookup_accounts(key)):
+            return "This chat's binding changed while looking that session up. Run /sessions again."
+        if not info:
+            directories = ", ".join(str(self.projects_dir_for(account)) for account in accounts)
+            return f"Session {arg} not found under {directories}."
+        self._set_binding(key, info["session_id"], info["cwd"],
+                          session_account=info.get("account", accounts[0]))
         prompt = info["last_prompt"][:120]
         return (
             f"Bound to session {info['session_id'][:8]}… in {info['cwd']}\n"
@@ -3025,11 +3314,6 @@ class Bridge:
                 self._buffer_context(key, entry["frame"])
             self.clear_reaction(entry["frame"])
         proc = self.procs.get(key)
-        # A held child is checked first even when the key is busy: during an
-        # injected turn both are true, and the generic path below would kill the
-        # held child while leaving stop_requested/stopped_processes set — which
-        # run_claude's finally never clears for an injected turn, poisoning the
-        # next two messages.
         live = self.live.get(key)
         if live is not None and live.closing:
             # Already retiring (its own reader, an earlier /stop, or run_claude
@@ -3101,11 +3385,526 @@ class Bridge:
                        + ", ".join(overrides) + ".")
         listing = (
             "Claude accounts:\n" + "\n".join(lines)
-            + "\n\nSwitch with /switch <name>. Bound sessions do not carry over."
+            + "\n\nSwitch this chat with /switch <name> --here."
             + warning
         )
         binding = self.switch_binding(key) if key else None
         return listing + (f"\nThis chat: {self.binding_account(binding)} (this chat only)." if binding and binding.get("account") else "")
+
+
+    @property
+    def fallback_usage(self) -> dict:
+        if not hasattr(self, "_fallback_usage"):
+            self._fallback_usage = {}
+        return self._fallback_usage
+
+    @property
+    def fallback_limits(self) -> dict[str, tuple[float, bool]]:
+        """Limits inferred by the bridge, separate from provider usage snapshots."""
+        if not hasattr(self, "_fallback_limits"):
+            self._fallback_limits = {}
+        return self._fallback_limits
+
+    def _known_limit_reset(self, account: str) -> float:
+        provider_reset = self.fallback_usage.get(account, {}).get("limited_until") or 0
+        deadline, known = self.fallback_limits.get(account, (0, False))
+        return max(provider_reset, deadline if known else 0)
+
+    def _fallback_caps(self, *, include_overrides: bool = True) -> dict:
+        caps = {}
+        warned = getattr(self, "_warned_fallback_caps", set())
+        self._warned_fallback_caps = warned
+
+        def invalid(entry: str) -> None:
+            if entry not in warned:
+                warned.add(entry)
+                log(f"ignoring invalid CLAUDE_ACCOUNT_CAPS entry {entry!r}")
+
+        for item in os.environ.get("CLAUDE_ACCOUNT_CAPS", "").split(","):
+            if not item.strip():
+                continue
+            name, _, raw = item.strip().partition(":")
+            name = name.strip().lower()
+            if name not in self.accounts:
+                invalid(item)
+                continue
+            windows = {}
+            for value in raw.split("/"):
+                window, separator, percent = value.strip().lower().partition("=")
+                window, percent = window.strip(), percent.strip()
+                if not separator:
+                    window, percent = "any", window
+                if window in ("any", "5h", "week") and re.fullmatch(r"[0-9]{1,3}", percent):
+                    number = int(percent)
+                    if 0 <= number <= 100:
+                        windows[window] = number
+                        continue
+                invalid(f"{name}:{value}")
+            if windows:
+                caps[name] = windows
+        if include_overrides:
+            caps.update(getattr(self, "fallback_cap_overrides", {}))
+        return caps
+
+    @staticmethod
+    def _pin_fallback_notice(binding: dict) -> str:
+        if binding.get("fallback"):
+            return " This thread has its own fallback setting."
+        if binding.get("fallback") is None and os.environ.get("CLAUDE_FALLBACK") == "1":
+            return " Enable fallback for this pin with /fallback on --here."
+        return ""
+
+    def _fallback_order(self, binding: dict) -> list[str]:
+        override = binding.get("fallback")
+        if (len(self.accounts) < 2 or override is False
+                or (override is None and (binding.get("account") or os.environ.get("CLAUDE_FALLBACK") != "1"))):
+            return []
+        if isinstance(override, list):
+            return [name for name in override if isinstance(name, str) and name in self.accounts]
+        first = binding.get("account") or self.account
+        return sorted(self.accounts, key=lambda name: name != first)
+
+    def _cmd_fallback(self, key: str, arg: str) -> str:
+        binding = self.switch_binding(key)
+        parts = arg.lower().split()
+        caps = self._fallback_caps()
+        if not parts:
+            order = self._turn_fallback_order(binding or {})
+            current = self.binding_account(binding)
+            owner = self.session_account(binding)
+            lines = [f"Fallback order: {', '.join(order) or 'off'}. Current account: {current}."]
+            if credential_overrides():
+                lines.append("A credential override disables account fallback.")
+            if (binding or {}).get("session_id") and owner != current:
+                lines.append(f"Session account: {owner}.")
+            overrides = getattr(self, "fallback_cap_overrides", {})
+            configured_caps = self._fallback_caps(include_overrides=False) if overrides else {}
+            for name in order or list(dict.fromkeys((current, owner))):
+                limits = ", ".join(f"{window} {percent}%" for window, percent in caps.get(name, {}).items())
+                if name in overrides:
+                    reset_effect = "restores the configured caps" if name in configured_caps else "removes the cap"
+                    limits += f" (chat override; `/fallback cap {name} reset` {reset_effect})"
+                usage = ", ".join(
+                    f"{window.get('label', 'Window')} {window['used_percent']:g}%"
+                    for window in self.fallback_usage.get(name, {}).get("windows", [])
+                    if isinstance(window.get("used_percent"), (int, float)))
+                lines.append(f"{name} — caps: {limits or 'none'}; usage: {usage or 'unknown'}.")
+            return "\n".join(lines)
+        if len(parts) == 3 and parts[0] == "cap":
+            if parts[1] not in self.accounts:
+                return f"Unknown fallback account {parts[1]!r}."
+            if parts[2] == "reset":
+                getattr(self, "fallback_cap_overrides", {}).pop(parts[1], None)
+                self._save_state()
+                return f"{parts[1]} cap override reset."
+            if re.fullmatch(r"[0-9]{1,3}", parts[2]) and int(parts[2]) <= 100:
+                if not hasattr(self, "fallback_cap_overrides"):
+                    self.fallback_cap_overrides = {}
+                self.fallback_cap_overrides[parts[1]] = {"any": int(parts[2])}
+                self._save_state()
+                return f"{parts[1]} cap set to {int(parts[2])}%."
+        elif len(parts) == 2 and parts[1] == "--here":
+            if key not in self.bindings:
+                return "Send a message in this thread first, then use /fallback here."
+            binding = self.bindings[key]
+            requested = parts[0].split(",")
+            if parts[0] in ("on", "off"):
+                binding["fallback"] = parts[0] == "on"
+            else:
+                for name in requested:
+                    if name not in self.accounts:
+                        return f"Unknown fallback account {name!r}."
+                if len(set(requested)) != len(requested):
+                    return "Use a list of distinct configured account names."
+                binding["fallback"] = requested
+            self.bindings[key] = binding
+            self._save_state()
+            return self._cmd_fallback(key, "")
+        return "Usage: /fallback [on|off|a,b] --here | /fallback cap <account> <pct|reset>"
+
+    def _fallback_error(self, reply: str) -> str | None:
+        if not reply.startswith("(claude error)"):
+            return None
+        detail = reply.partition(")")[2].lower()
+        if self._is_usage_limit_error(reply) or re.search(
+            r"\bapi error:\s*429\b|\brate_limit_error\b|\brate limited\b", detail
+        ):
+            return "limit"
+        if re.search(r"\b(?:api error|http(?:/\d(?:\.\d)?)?(?: status)?|status(?: code)?)[ :]+401\b|invalid api key|please run /login\b|not logged in|authentication required|invalid (?:access |oauth )?token|token (?:has )?expired|unauthorized", detail):
+            return "login"
+        if (re.search(r"\b(?:http(?:/\d(?:\.\d)?)?(?: status)?|status(?: code)?)[ :]+5\d{2}\b", detail)
+                or re.search(r"\bapi error:\s*5\d{2}\b|\b529[\s:,-]+overloaded\b", detail)
+                or re.search(r"\b(?:overloaded_error|server_overloaded)\b", detail)
+                or detail.strip() in {"overloaded", "api error: overloaded", "server is overloaded"}):
+            return "temporary"
+        return None
+
+    def _turn_fallback_order(self, binding: dict) -> list[str]:
+        if credential_overrides():
+            return []
+        return self._fallback_order(binding)
+
+    @staticmethod
+    def _capped_windows(usage: dict, caps: dict, now: float,
+                        margin_windows: frozenset[str] = frozenset()) -> dict[str, float | None]:
+        blocked = {}
+        for window in usage.get("windows", []):
+            key = window.get("key")
+            label = {"five_hour": "5h", "seven_day": "week"}.get(key)
+            if label is None:
+                continue
+            percent = window.get("used_percent")
+            reset = window.get("resets_at")
+            if isinstance(reset, (int, float)) and reset <= now:
+                continue
+            cap = caps.get(label, caps.get("any"))
+            margin = 10 if key in margin_windows else 0
+            if cap is not None and isinstance(percent, (int, float)) and percent >= max(0, cap - margin):
+                blocked[key] = reset if isinstance(reset, (int, float)) else None
+        return blocked
+
+    @classmethod
+    def _classify_account(cls, usage: dict, caps: dict, *, now: float, cooling_down: bool = False,
+                          margin_windows: frozenset[str] = frozenset(), held: bool = False,
+                          bridge_limit: tuple[float, bool] = (0, False)) -> tuple[str, float | None]:
+        deadline, known_reset = bridge_limit
+        limited_until = max(usage.get("limited_until") or 0, deadline if known_reset else 0)
+        if limited_until > now:
+            return "hard_limited", limited_until
+        if not known_reset and deadline > now:
+            return "provisional_limit", None
+        if held:
+            return "usable", None
+        if cooling_down:
+            return "cooldown", None
+        blocked = cls._capped_windows(usage, caps, now, margin_windows)
+        if blocked:
+            deadlines = blocked.values()
+            reset = max(deadlines) if all(reset is not None for reset in deadlines) else None
+            return "soft_capped", reset
+        return "usable", None
+
+    def _select_run_account(self, key: str, binding: dict, frame: dict, *,
+                            order: list[str] | None = None, failed: set[str] | None = None, excluded: set[str] | None = None
+                            ) -> tuple[str | None, dict[str, tuple[str, float | None]]]:
+        """Choose a spawn account, or describe why no account is ready."""
+        order = self._turn_fallback_order(binding) if order is None else order
+        if frame.get("_fallback_account"):
+            return frame["_fallback_account"], {}
+        if not order:
+            account = self.binding_account(binding)
+            if frame.get("_auto_compact") and account != self.session_account(binding):
+                return None, {}
+            return account, {}
+        live = self.live.get(key)
+        held_account = live.spawned_with[2] if live is not None and live.alive else None
+        candidates = ([held_account] + [name for name in order if name != held_account]
+                      if held_account in order else order)
+        scheduled = frame.get("scheduled") or any(
+            origin.get("scheduled") for origin in frame.get("_limit_defer", {}).get("frames", []))
+        previous = self.session_account(binding) if binding.get("session_id") else None
+        now, monotonic_now = time.time(), time.monotonic()
+        caps = self._fallback_caps()
+        states = {}
+        primary_without_margin = None
+        for name in candidates:
+            if name in (excluded or ()):
+                continue
+            usage = self.fallback_usage.get(name, {})
+            bridge_limit = self.fallback_limits.get(name, (0, False))
+            cooling_down = getattr(self, "fallback_retry_after", {}).get(name, 0) > monotonic_now
+            held = name == held_account and name not in (failed or ())
+            state = self._classify_account(
+                usage, caps.get(name, {}), now=now, cooling_down=cooling_down,
+                bridge_limit=bridge_limit, held=held)
+            blockers = getattr(self, "fallback_cap_blocks", {}).get(name, {})
+            margin_windows = frozenset(key for key, reset in blockers.items() if reset is None or reset > now)
+            if name == order[0] and name != previous and state[0] == "usable" and margin_windows:
+                primary_without_margin = name
+                state = self._classify_account(
+                    usage, caps.get(name, {}), now=now, cooling_down=cooling_down,
+                    bridge_limit=bridge_limit, margin_windows=margin_windows, held=held)
+            states[name] = state
+        account = next((name for name, (state, _) in states.items() if state == "usable"),
+                       primary_without_margin)
+        if account is not None and account == primary_without_margin:
+            states[account] = ("usable", None)
+        if account is None and scheduled:
+            account = next((name for name, (state, _) in states.items() if state == "soft_capped"), None)
+        if frame.get("_auto_compact") and account != previous:
+            return None, states
+        return account, states
+
+    async def _run_with_fallback(self, key: str, frame: dict, binding: dict, text: str) -> str:
+        order = self._turn_fallback_order(binding)
+        if not order or frame.get("_auto_compact"):
+            return await self.run_claude(key, frame, binding, text)
+
+        if binding.get("session_id") and not binding.get("session_account") and not getattr(self, "_account_state_valid", True):
+            return f"(claude error) {self.auth_problem_for(key) or self.account_auth_problem}"
+        if binding.get("session_id"):
+            binding.setdefault("session_account", self.binding_account(binding))
+        previous = self.session_account(binding) if binding.get("session_id") else None
+        frame["_limit_fallback_order"] = order
+        scheduled = frame.get("scheduled") or any(origin.get("scheduled") for origin in frame.get("_limit_defer", {}).get("frames", []))
+        last_error = None
+        failed = set()
+        excluded = set()
+        login_error = None
+        temporary_failure = False
+        interrupted_session = None
+        annotate_retry = not text.lstrip().startswith("/")
+        interruption_note = "\n\n[The previous run was interrupted. Check what it already did before redoing it.]"
+        while True:
+            if key in self.stop_requested:
+                self.stop_requested.discard(key)
+                raise RunStopped
+            live = self.live.get(key)
+            account, states = self._select_run_account(key, binding, frame, order=order, failed=failed, excluded=excluded)
+            now = time.time()
+            cap_settings = self._fallback_caps()
+            for name, (state, _) in states.items():
+                remembered = getattr(self, "fallback_cap_blocks", {}).get(name, {})
+                active = {key: reset for key, reset in remembered.items() if reset is None or reset > now}
+                if state == "soft_capped":
+                    active.update(self._capped_windows(self.fallback_usage.get(name, {}), cap_settings.get(name, {}), now))
+                if active:
+                    self.fallback_cap_blocks[name] = active
+                elif remembered:
+                    self.fallback_cap_blocks.pop(name, None)
+            if account is None:
+                if not scheduled and temporary_failure and not login_error:
+                    return last_error
+                if scheduled and any(state in ("hard_limited", "provisional_limit") for state, _ in states.values()):
+                    frame["_limit_fallback_all_hard"] = all(
+                        states.get(name, (None, None))[0] == "hard_limited" for name in order)
+                    frame.setdefault("_limit_defer", {})["result_error"] = True
+                    return "(claude error) Usage limit reached on the available fallback accounts."
+                cap_states = {"soft_capped", "hard_limited", "provisional_limit"}
+                if not scheduled and any(state in cap_states for state, _ in states.values()):
+                    today = datetime.fromtimestamp(now).date()
+                    labels = []
+                    for name, (state, reset) in states.items():
+                        if reset is not None:
+                            when = datetime.fromtimestamp(reset)
+                            display = when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
+                            labels.append(f"{name} resets {display}")
+                        elif state in cap_states:
+                            labels.append(f"{name} (no reset time is known)")
+                        else:
+                            labels.append(f"{name} is temporarily unavailable")
+                    if login_error:
+                        labels.append(" ".join(login_error.removeprefix("(claude error)").split()))
+                    heading = ("All accounts are capped or limited"
+                               if not login_error and all(state in cap_states for state, _ in states.values())
+                               else "No fallback account is available")
+                    return f"(claude error) {heading}: {', '.join(labels)}. Send your message again after a reset."
+                return login_error or last_error or "(claude error) All fallback accounts are currently unavailable."
+
+            problem = getattr(self, "account_auth_problems", {}).get(account)
+            if account == self.account:
+                problem = problem or getattr(self, "account_auth_problem", None)
+            if problem and (account != self.account or getattr(self, "_account_state_valid", True)):
+                status = await self.account_status(account)
+                reported = status.get("projectsDirectory")
+                if status.get("ok") and (not isinstance(reported, str) or
+                        Path(reported).expanduser().resolve() == self.projects_dir_for(account)):
+                    self.account_auth_problems.pop(account, None)
+                    if account == self.account:
+                        self.account_auth_problem = None
+                    problem = None
+            if problem:
+                failed.add(account)
+                excluded.add(account)
+                last_error = f"(claude error) {account}: {problem}"
+                login_error = last_error
+                self.fallback_retry_after[account] = time.monotonic() + 60
+                continue
+            was_blocked = self.fallback_cap_blocks.pop(account, False)
+            limited_until = self._known_limit_reset(account)
+            if (previous and previous != account and account == order[0]
+                    and states[account][0] == "usable" and (was_blocked or limited_until > now - 300)):
+                self.post(frame, f"Returning to {account}; it is eligible again.")
+            if live is not None and live.alive and live.spawned_with[2] != account:
+                await self._end_live_run(key, FALLBACK_ACCOUNT_FAILED)
+                await live.proc.wait()
+                if key in self.stop_requested:
+                    self.stop_requested.discard(key)
+                    raise RunStopped
+            frame["_fallback_account"] = account
+            try:
+                for attempt in range(3):
+                    try:
+                        prompt = text
+                        if annotate_retry and interrupted_session and binding.get("session_id") == interrupted_session:
+                            prompt += interruption_note
+                        reply = await self.run_claude(key, frame, binding, prompt)
+                    except RuntimeError as error:
+                        reply = f"(claude error) {error}"
+                    reason = self._fallback_error(reply)
+                    rejected = frame.pop("_fallback_rejected", False)
+                    if rejected and reply.startswith("(claude error)"):
+                        reason = "limit"
+                    if reason != "temporary" or attempt == 2:
+                        break
+                    interrupted_session = binding.get("session_id")
+                    await asyncio.sleep(2 ** attempt)
+                    if key in self.stop_requested:
+                        self.stop_requested.discard(key)
+                        raise RunStopped
+                if not reason:
+                    if not reply.startswith("(claude error)"):
+                        usage = self.fallback_usage.get(account, {})
+                        self.fallback_limits.pop(account, None)
+                        for field in ("limited_until", "limited_window"):
+                            usage.pop(field, None)
+                        self.fallback_retry_after.pop(account, None)
+                    return reply
+                last_error = reply
+                failed.add(account)
+                if reason == "limit":
+                    usage = self.fallback_usage.get(account, {})
+                    now = time.time()
+                    if self._known_limit_reset(account) <= now:
+                        resets = [window["resets_at"] for window in usage.get("windows", [])
+                                  if window.get("key") in ("five_hour", "seven_day")
+                                  and window.get("used_percent", 0) >= 100
+                                  and isinstance(window.get("resets_at"), (int, float))
+                                  and window["resets_at"] > now]
+                        if resets:
+                            self.fallback_limits[account] = (max(resets), True)
+                        else:
+                            self.fallback_limits[account] = (now + 15 * 60, False)
+                else:
+                    excluded.add(account)
+                    if reason == "login":
+                        login_error = reply
+                    elif reason == "temporary":
+                        temporary_failure = True
+                    self.fallback_retry_after[account] = time.monotonic() + 60
+                interrupted_session = binding.get("session_id")
+            finally:
+                frame.pop("_fallback_account", None)
+
+    @staticmethod
+    def _account_features(config: Path) -> tuple[set[str], set[str], bool]:
+        def names(paths: list[Path], field: str, enabled_only: bool = False) -> set[str]:
+            for path in paths:
+                try:
+                    document = json.loads(path.read_text())
+                except (OSError, ValueError):
+                    continue
+                values = document.get(field) if isinstance(document, dict) else None
+                if isinstance(values, dict):
+                    return {name for name, value in values.items() if not enabled_only or value is True}
+                return set()
+            return set()
+
+        return (names(_account_metadata_paths(config), "mcpServers"),
+                names([config / "settings.json"], "enabledPlugins", enabled_only=True),
+                (config / "CLAUDE.md").is_file())
+
+    async def _prepare_session_carry(self, key: str, frame: dict, binding: dict, target: str) -> None:
+        session_id = binding.get("session_id")
+        source = self.session_account(binding)
+        if not session_id or source == target:
+            return
+        if key in self.live and self.live[key].alive:
+            raise OSError("a background follow-up is still active")
+        if source not in self.accounts or not re.fullmatch(r"[a-zA-Z0-9_-]+", session_id):
+            raise OSError("invalid source account or session ID")
+        running = set(self.busy) | {other for other, run in self.live.items() if run.alive}
+        if not binding.get("_fork_source") and any(
+               other != key and isinstance(other_binding := self.bindings.get(other), dict)
+               and other_binding.get("session_id") == session_id and not other_binding.get("_fork_source")
+               for other in running):
+            raise OSError("another run is still using this session")
+        current = self.bindings.get(key)
+        if self.accounts[source] != self.accounts[target]:
+            try:
+                await asyncio.to_thread(self._carry_session, session_id,
+                                        self.accounts[source], self.accounts[target])
+            except (SourceJournalMissing, SessionPathOutsideAccount, SessionCarryRejected) as error:
+                if self.bindings.get(key) is not current or binding.get("session_id") != session_id:
+                    raise OSError("the thread binding changed during the session copy") from error
+                binding["session_id"] = None
+                binding.pop("session_account", None)
+                binding.pop("_fork_source", None)
+                binding.pop("roster_note", None)
+                binding.pop("session_allows", None)
+                if self.bindings.get(key) is binding:
+                    self._save_state()
+                reason = str(error)
+                if isinstance(error, SourceJournalMissing):
+                    reason = f"the old one was not found on {source}"
+                elif isinstance(error, SessionPathOutsideAccount):
+                    reason = "the old journal path is outside the configured session folder"
+                self.post(frame, f"Starting a new session; {reason}.")
+                return
+        source_features, target_features = await asyncio.gather(
+            asyncio.to_thread(self._account_features, self.accounts[source]),
+            asyncio.to_thread(self._account_features, self.accounts[target]))
+        if self.bindings.get(key) is not current or binding.get("session_id") != session_id:
+            raise OSError("the thread binding changed during the session copy")
+        binding["session_account"] = target
+        if self.bindings.get(key) is binding:
+            self._save_state()
+        notice = f"Continuing session {session_id[:8]}… on {target} (moved from {source})."
+        missing = source_features[0] - target_features[0]
+        if missing:
+            notice += f" {target} is missing MCP servers: {', '.join(sorted(missing))}."
+        for account, plugins in (
+            (target, source_features[1] - target_features[1]),
+            (source, target_features[1] - source_features[1]),
+        ):
+            if plugins:
+                notice += f" {account} is missing enabled plugins: {', '.join(sorted(plugins))}."
+        if source_features[2] != target_features[2]:
+            account = source if source_features[2] else target
+            notice += f" Only {account} has CLAUDE.md."
+        self.post(frame, notice)
+
+    @staticmethod
+    def _carry_session(session_id: str, source: Path, target: Path) -> None:
+        source_root = source / "projects"
+        target_root = target / "projects"
+        source_real = source_root.resolve()
+        target_real = target_root.resolve()
+        shared = source_real == target_real
+        if not shared and (not source_real.is_relative_to(source.resolve())
+                           or not target_real.is_relative_to(target.resolve())):
+            raise SessionPathOutsideAccount("session folder leaves the account directory")
+        matches = list(source_root.glob(f"*/{session_id}.jsonl"))
+        if not matches:
+            raise SourceJournalMissing("source Claude session file was not found")
+        if shared:
+            if any(not journal.resolve().is_relative_to(source_real) for journal in matches):
+                raise SessionPathOutsideAccount("journal path leaves the session folder")
+            return
+        if len(matches) != 1:
+            raise SessionCarryRejected("expected exactly one Claude session file")
+        journal = matches[0]
+        destination = target_root / journal.relative_to(source_root)
+        if (not journal.resolve().is_relative_to(source_real)
+                or not destination.resolve().is_relative_to(target_real)):
+            raise SessionPathOutsideAccount("journal path leaves the session folder")
+        artifacts = journal.with_suffix("")
+        if artifacts.is_symlink():
+            raise SessionCarryRejected("session artifacts must not be symbolic links")
+        artifact_copies: list[tuple[Path, Path]] = []
+        if artifacts.exists():
+            for artifact in artifacts.rglob("*"):
+                if artifact.is_symlink() or not artifact.resolve().is_relative_to(source_real):
+                    raise SessionCarryRejected("session artifacts must not be symbolic links")
+                if artifact.is_file():
+                    copied = target_root / artifact.relative_to(source_root)
+                    if not copied.resolve().is_relative_to(target_real):
+                        raise SessionPathOutsideAccount("artifact path leaves the account directory")
+                    artifact_copies.append((artifact, copied))
+        # Claude currently accepts the original session-owner record on resume.
+        for artifact, copied in artifact_copies:
+            _carry_file(artifact, copied)
+        _carry_file(journal, destination)
 
     def _drop_bound_sessions(self) -> int:
         dropped = 0
@@ -3116,12 +3915,14 @@ class Bridge:
                 continue
             if binding.get("session_id"):
                 binding["session_id"] = None
+                binding.pop("session_account", None)
                 dropped += 1
             binding.pop("session_allows", None)
             binding.pop("_fork_source", None)
             binding.pop("roster_note", None)
         for key in list(self.listings):
-            if not (self.bindings.get(key) or {}).get("account"):
+            binding = self.bindings.get(key)
+            if not isinstance(binding, dict) or not binding.get("account"):
                 self.listings.pop(key, None)
         self._save_state()
         return dropped
@@ -3150,9 +3951,9 @@ class Bridge:
             target = self.account if name == "--reset" else name
             if target == previous_account:
                 if name != "--reset" and self.auth_problem_for(key):
-                    if name == self.account:
-                        return (f"This chat already uses the bridge-wide account {name}. "
-                                f"Run plain /switch {name} to re-check its login and release old sessions.")
+                    if name == self.account and self.account_auth_problem:
+                        return (f"Run plain /switch {name} to clear the bridge-wide login problem. "
+                                "This chat's session was kept.")
                     epoch = self.account_epoch
                     bound_before = self.bindings.get(key)
                     status = await self.account_status(name)
@@ -3195,13 +3996,26 @@ class Bridge:
                 binding.pop("account", None)
             else:
                 binding["account"] = target
-            binding["session_id"] = None
-            binding.pop("session_allows", None)
-            binding.pop("_fork_source", None)
-            binding.pop("roster_note", None)
+            carried = bool(binding.get("session_id")) and not binding.get("_fork_source")
+            if carried:
+                binding.setdefault("session_account", previous_account)
+            else:
+                binding["session_id"] = None
+                binding.pop("session_allows", None)
+                binding.pop("_fork_source", None)
+                binding.pop("roster_note", None)
+                binding.pop("session_account", None)
             self.listings.pop(key, None)
             self._save_state()
-            return f"This chat switched from {previous_account} to {target}. Its next message starts a new session."
+            log(f"account switch: {previous_account} -> {target} (this chat)")
+            if carried and self.session_account(binding) == target:
+                next_turn = "Its session was kept."
+            elif carried:
+                next_turn = "Its session will move on the next message."
+            else:
+                next_turn = "Its next message starts a new session."
+            notice = self._pin_fallback_notice(binding) if target != self.account else ""
+            return f"This chat switched from {previous_account} to {target}. {next_turn}{notice}"
         if not arg:
             return self._format_accounts(key)
         name = arg.split()[0].strip().lower()
@@ -3213,14 +4027,16 @@ class Bridge:
                 + ", ".join(overrides) + ". Unset them and restart the bridge so "
                 "CLAUDE_CONFIG_DIR selects the login."
             )
-        if self.busy or any(live.alive for live in self.live.values()):
-            return (
-                "A run or background follow-up is still active. Switching now would "
-                "leave it on the old account — wait for it, or /stop it first."
-            )
         if name == self.account and self._account_state_valid and not self.account_auth_problem:
             return f"Already on {name} ({self.config_dir})."
+        if self.busy or any(live.alive for live in self.live.values()):
+            return "A run or background follow-up is still active. Wait for it, or /stop it first."
+        epoch = self.account_epoch
         status = await self.account_status(name)
+        if epoch != self.account_epoch:
+            return "The bridge account changed while checking login. Try again."
+        if self.busy or any(live.alive for live in self.live.values()):
+            return "A run or background follow-up is still active. Wait for it, or /stop it first."
         config_dir = self.accounts[name]
         if not status.get("ok"):
             return (
@@ -3244,26 +4060,36 @@ class Bridge:
             self._spawn(self.refresh_usage())
             return f"Login verified for {name} ({self.config_dir}); existing sessions were kept."
         previous = self.account
+        released = None
+        if not self._account_state_valid or self._previous_config_dir != self.config_dir:
+            released = self._drop_bound_sessions()
+            log(f"account switch released {released} session(s)")
+        else:
+            for binding in self.bindings.values():
+                if isinstance(binding, dict) and not binding.get("account") and binding.get("session_id"):
+                    binding.setdefault("session_account", previous)
         self.account = name
         self.account_epoch += 1
         self._account_state_valid = True
+        self._previous_config_dir = config_dir
         self.account_auth_problem = None
         self.account_auth_problems.pop(name, None)
         pinned = sum(isinstance(b, dict) and bool(b.get("account")) for b in self.bindings.values())
-        dropped = self._drop_bound_sessions()
+        for listing_key in list(self.listings):
+            binding = self.bindings.get(listing_key)
+            if not isinstance(binding, dict) or not binding.get("account"):
+                self.listings.pop(listing_key)
+        self._save_state()
         self.clear_usage()
         self._spawn(self.refresh_usage())
-        log(f"account switch: {previous} -> {name} ({config_dir}), dropped {dropped} session(s)")
-        carried = " Directory, model, permissions and worktree settings are unchanged." if dropped else ""
-        return (
-            f"Switched from {previous} to {name} ({config_dir}).\n"
-            f"{dropped} bound session(s) released — the next message in a channel "
-            f"starts a fresh Claude session.{carried}\n"
-            + ("That session starts with no memory of this chat; ask me to read "
-               "the earlier messages and I will.\n" if self.history_enabled else "")
-            + f"{pinned} chat(s) kept their own account.\n"
-            + "Refreshing this account's usage now."
-        )
+        log(f"account switch: {previous} -> {name} ({config_dir})")
+        outcome = (f"Released {released} session(s). " if released is not None
+                   else "Following chats move their sessions on their next message. ")
+        if released and self.history_enabled:
+            outcome += "Ask me to read the earlier messages in the new session. "
+        return (f"Switched from {previous} to {name} ({config_dir}). "
+                f"{outcome}"
+                f"{pinned} chat(s) kept their own account.")
 
     def _cmd_status(self, key: str) -> str:
         b = self.switch_binding(key)
@@ -3274,6 +4100,9 @@ class Bridge:
         if not b:
             return (account_line + "No session bound here. Run /sessions then /use <n>."
                     + auth_line)
+        owner = self.session_account(b)
+        if b.get("session_id") and owner != account:
+            account_line += f"Session account: {owner}\n"
         sid = b["session_id"][:8] + "…" if b["session_id"] else "(new, not started)"
         model = b.get("model") or self.default_model or "session default"
         mode = b.get("permission_mode") or self.default_permission_mode
@@ -3373,10 +4202,17 @@ class Bridge:
         self, key: str, frame: dict, text: str, from_peer: bool = False
     ) -> bool:
         """Run now or enqueue behind the active turn for this conversation."""
-        if problem := self.auth_problem_for(key):
-            self.set_reaction(frame, "🚫", remember=False)
-            self.post(frame, problem)
-            return False
+        compact_owner = self.session_account(self.switch_binding(key)) if frame.get("_auto_compact") else None
+        if problem := self.auth_problem_for(key, account=compact_owner):
+            parent = self.bindings.get(frame.get("channel_id")) or {}
+            pending_binding = (parent if frame.get("thread_id") and key not in self.bindings
+                               else self.switch_binding(key)) or {}
+            unresolved_owner = (not getattr(self, "_account_state_valid", True)
+                                and pending_binding.get("session_id") and not pending_binding.get("session_account"))
+            if compact_owner or unresolved_owner or not self._turn_fallback_order(pending_binding):
+                self.set_reaction(frame, "🚫", remember=False)
+                self.post(frame, problem)
+                return False
         # A peer agent's turn never answers an AskUserQuestion — those wait
         # for a human.
         if not from_peer and self._answer_pending_question(key, frame, text):
@@ -3431,6 +4267,7 @@ class Bridge:
         typing_frame = frame
         entries = self._claim_pending_turns(key)
         fork_failed = False
+        compaction_deferred = False
         try:
             while entries:
                 if key in self.stop_requested:
@@ -3490,11 +4327,10 @@ class Bridge:
                     if not batch_text.lstrip().startswith("/"):
                         batch_text = self._flush_context(key, batch_text)
                     is_fork = bool(binding.get("_fork_source"))
-                    if is_fork and not batch_text.lstrip().startswith("/"):
-                        batch_text += ("\n\n[This is a new thread about the root message above. "
-                                       "Focus on that message; the copied session also knows later main-chat turns.]")
+                    if is_fork:
+                        batch_frame["_include_fork_note"] = True
                     self.deferred_followups.pop(key, None)
-                    reply = await self.run_claude(key, batch_frame, binding, batch_text)
+                    reply = await self._run_with_fallback(key, batch_frame, binding, batch_text)
                     if is_fork and self.bindings.get(key) is not binding:
                         self.post(batch_frame, "The thread session changed while I was answering; that in-progress answer was discarded.")
                         self.deferred_followups.pop(key, None)
@@ -3550,6 +4386,10 @@ class Bridge:
                     self._post_deferred_followups(key)
                     for queued in entries:
                         self.set_reaction(queued["frame"], "✅", remember=False)
+                except CompactionDeferred:
+                    compaction_deferred = True
+                    for queued in entries:
+                        self.clear_reaction(queued["frame"])
                 except RunStopped as stopped:
                     if binding.get("_fork_source") and self.bindings.get(key) is binding:
                         self.bindings.pop(key, None)
@@ -3574,7 +4414,7 @@ class Bridge:
             self.busy.discard(key)
             self.typing(typing_frame, False)
             self._flush_stranded_progress(typing_frame["channel_id"])
-        return True
+        return not compaction_deferred
 
     # -------------------------------------------------------- history asks
 
@@ -3742,7 +4582,9 @@ class Bridge:
             # A follow-up must not re-stage this turn's attachments: they are
             # already in the session, and restaging would re-download them.
             reply = await self.run_claude(
-                key, {**frame, "attachments": []}, binding, prompt)
+                key, {**frame, "attachments": [],
+                      "_fallback_account": frame.get("_reply_account") or self.session_account(binding)},
+                binding, prompt)
         # Out of hops (or the capability is off) and the model is still asking:
         # never let the sentinel itself reach the channel.
         if self._parse_history_ask(reply) is not None:
@@ -3761,7 +4603,7 @@ class Bridge:
     @staticmethod
     def _is_usage_limit_error(reply: str) -> bool:
         return bool(re.match(
-            r"^\(claude error\)\s*(?:you['’]ve hit your (?:weekly |session |usage |5[- ]hour |five[- ]hour )?limit\b|usage limit (?:reached|exceeded)\b|Claude AI usage limit reached(?:\|[0-9]+)?\b)",
+            r"^\(claude error\)\s*(?:you['’]ve hit your (?:(?:5[- ]hour|five[- ]hour|weekly|session|usage(?: credit)?|opus|sonnet|fable|monthly spend) ){0,3}limit\b|usage limit (?:reached|exceeded)\b|Claude AI usage limit reached(?:\|[0-9]+)?\b)",
             reply, re.IGNORECASE))
 
     @staticmethod
@@ -3817,8 +4659,15 @@ class Bridge:
                 self.limit_defer_busy.add(sid)
                 try:
                     now = time.time()
-                    reset = (getattr(self, "last_usage_frame", None) or {}).get("limited_until")
-                    known = (ctx.get("account") == self.account and isinstance(reset, (int, float))
+                    fallback_order = frame.get("_limit_fallback_order")
+                    if fallback_order:
+                        deadlines = [self._known_limit_reset(account) for account in fallback_order]
+                        reset = (min(deadlines) if frame.get("_limit_fallback_all_hard", True)
+                                 and all(now < deadline <= now + 8 * 86400 for deadline in deadlines)
+                                 else None)
+                    else:
+                        reset = (getattr(self, "last_usage_frame", None) or {}).get("limited_until")
+                    known = ((fallback_order or ctx.get("account") == self.account) and isinstance(reset, (int, float))
                              and not isinstance(reset, bool) and now < reset <= now + 8 * 86400)
                     target = reset + 300 if known else now + 3600
                     if not known and self.limit_defer_attempts.get(sid, 0) >= 6:
@@ -3973,7 +4822,9 @@ class Bridge:
             turn_id, why = batch_turn_id(frames or [frame], self.agent_id)
             prompt = await self._run_schedule_asks(key, asks, turn_id, why, budget)
             reply = await self.run_claude(
-                key, {**frame, "attachments": []}, binding, prompt)
+                key, {**frame, "attachments": [],
+                      "_fallback_account": frame.get("_reply_account") or self.session_account(binding)},
+                binding, prompt)
         # Out of requests (or the capability is off) and the model still asks:
         # never let the sentinel itself reach the channel.
         if parse_schedule_ask(reply) is not None:
@@ -4261,7 +5112,7 @@ class Bridge:
             att_root, tmpdir = None, None
         extra_args = ["--add-dir", att_root] if att_root else []
         try:
-            prompt = await asyncio.to_thread(self._stage_attachments, frame, text, tmpdir)
+            staged_prompt = await asyncio.to_thread(self._stage_attachments, frame, text, tmpdir)
             roster_prefix, roster_note = roster_prompt(frame, binding, text)
             if tmpdir and not any(Path(tmpdir).iterdir()):
                 # Nothing landed (all oversized/undecodable): nothing to keep.
@@ -4271,7 +5122,7 @@ class Bridge:
             self._drop_turn_dir(tmpdir)
             raise
         context_epoch = binding.get("_context_epoch", 0)
-        prompt = roster_prefix + prompt
+        prompt = roster_prefix + staged_prompt
         if key in self.stop_requested:
             self.stop_requested.discard(key)
             self._drop_turn_dir(tmpdir)
@@ -4285,7 +5136,13 @@ class Bridge:
         model = binding.get("model") or self.default_model
         # What this run is actually launched with, fixed here rather than read
         # back later — see LiveRun.spawned_with.
-        run_account = self.binding_account(binding)
+        run_account, _ = self._select_run_account(key, binding, frame)
+        if run_account is None:
+            self._drop_turn_dir(tmpdir)
+            if frame.get("_auto_compact"):
+                raise CompactionDeferred
+            return "(claude error) No account is currently available for this turn."
+        frame["_reply_account"] = run_account
         spawned_with = (model, mode, run_account)
         defer = frame.get("_limit_defer", {})
         defer["account"] = run_account
@@ -4314,8 +5171,9 @@ class Bridge:
             if live is not None and live.alive:
                 current = self.bindings.get(key)
                 if (current is not live.binding
-                        or self._resolved_spawn(current) != live.spawned_with):
+                        or (*self._resolved_spawn(current, live.spawned_with[2])[:2], run_account) != live.spawned_with):
                     await self._end_live_run(key, BINDING_CHANGED)
+                    await live.proc.wait()
                 elif tmpdir and live.add_dir != att_root:
                     # Rare (the root had to be recreated, or the child started
                     # while the tempdir was unavailable): this child was never
@@ -4342,6 +5200,21 @@ class Bridge:
             # `--permission-prompt-tool stdio` makes the CLI route permission
             # asks to us as `control_request` events instead of silently
             # denying them (its headless default).
+            try:
+                before_carry = binding.get("session_id")
+                await self._prepare_session_carry(key, frame, binding, run_account)
+                if before_carry and not binding.get("session_id"):
+                    roster_prefix, roster_note = roster_prompt(frame, binding, text)
+                    prompt = roster_prefix + staged_prompt
+            except OSError as error:
+                return f"(claude error) Could not move this session: {error}"
+            if key in self.stop_requested:
+                self.stop_requested.discard(key)
+                raise RunStopped
+            if (frame.get("_include_fork_note") and binding.get("_fork_source")
+                    and not text.lstrip().startswith("/")):
+                prompt += ("\n\n[This is a new thread about the root message above. "
+                           "Focus on that message; the copied session also knows later main-chat turns.]")
             cmd = [
                 self.claude_bin, "-p",
                 "--input-format", "stream-json",
@@ -4438,8 +5311,10 @@ class Bridge:
                                 and event.get("uuid") == original_uuid):
                             replay_supported = True
                         if kind == "rate_limit_event":
-                            if run_account == self.account:
-                                self.capture_usage(event)
+                            self.capture_usage(event, run_account)
+                            info = event.get("rate_limit_info") or {}
+                            if isinstance(info, dict) and info.get("status") == "rejected":
+                                frame["_fallback_rejected"] = True
                             continue
                         if kind == "system" and event.get("subtype") == "compact_boundary":
                             if self.bindings.get(key) is binding:
@@ -4474,6 +5349,17 @@ class Bridge:
                             text = event.get("result") or ""
                             if event.get("is_error"):
                                 result_text = f"(claude error) {text}"
+                                failed_sid = event.get("session_id")
+                                if (frame.get("_fallback_account") and not binding.get("session_id")
+                                        and (frame.get("_fallback_rejected") or self._fallback_error(result_text))
+                                        and isinstance(failed_sid, str)
+                                        and re.fullmatch(r"[a-zA-Z0-9_-]+", failed_sid)
+                                        and any(path.is_file() for path in
+                                                self.projects_dir_for(run_account).glob(f"*/{failed_sid}.jsonl"))
+                                        and self.bindings.get(key) is binding):
+                                    self._adopt_session_id(binding, failed_sid)
+                                    binding["session_account"] = run_account
+                                    self._save_state()
                                 break
                             if run_account == self.account:
                                 self.clear_expired_limit(successful_turn=True)
@@ -4486,6 +5372,7 @@ class Bridge:
                             if (new_sid and new_sid != binding.get("session_id")
                                     and (key not in self.bindings or self.bindings.get(key) is binding)):
                                 self._adopt_session_id(binding, new_sid)
+                                binding["session_account"] = run_account
                                 binding.pop("_fork_source", None)
                                 binding.pop("_fork_reused_source", None)
                                 self.bindings[key] = binding
@@ -4583,8 +5470,7 @@ class Bridge:
                                 continue
                             kind = event.get("type")
                             if kind == "rate_limit_event":
-                                if run_account == self.account:
-                                    self.capture_usage(event)
+                                self.capture_usage(event, run_account)
                             elif (kind == "system"
                                   and event.get("subtype") == "background_tasks_changed"):
                                 listed = event.get("tasks")
@@ -4651,6 +5537,7 @@ class Bridge:
                                                 and (key not in self.bindings
                                                      or self.bindings.get(key) is binding)):
                                             self._adopt_session_id(binding, new_sid)
+                                            binding["session_account"] = run_account
                                             binding.pop("_fork_source", None)
                                             binding.pop("_fork_reused_source", None)
                                             self.bindings[key] = binding
@@ -5053,8 +5940,13 @@ class Bridge:
                           live.waiters[0]["frame"] if live.waiters and not live.replay_supported
                           else live.frame)
                 if kind == "rate_limit_event":
-                    if live.spawned_with[2] == self.account:
-                        self.capture_usage(event)
+                    self.capture_usage(event, live.spawned_with[2])
+                    info = event.get("rate_limit_info")
+                    if isinstance(info, dict) and info.get("status") == "rejected":
+                        if active_waiter:
+                            active_waiter["frame"]["_fallback_rejected"] = True
+                        elif live.waiters and not live.replay_supported:
+                            live.waiters[0]["frame"]["_fallback_rejected"] = True
                     continue
                 if kind == "system" and event.get("subtype") == "compact_boundary":
                     if self.bindings.get(key) is live.binding:
@@ -5314,14 +6206,16 @@ class Bridge:
         if not getattr(self, "_shutting_down", False) and key not in self.live and key not in self.busy:
             self._schedule_warm_timer(key, live.frame)
 
-    def _resolved_spawn(self, binding: dict | None) -> tuple:
+    def _resolved_spawn(self, binding: dict | None, held_account: str) -> tuple:
         """The (model, permission_mode) a run started from this binding *now*
         would use. Compared against LiveRun.spawned_with, which holds what the
         held child was actually launched with."""
         b = binding or {}
+        order = self._turn_fallback_order(b)
+        account = held_account if held_account in order else (order[0] if order else self.binding_account(b))
         return (b.get("model") or self.default_model,
                 b.get("permission_mode") or self.default_permission_mode,
-                self.binding_account(b))
+                account)
 
     async def _retire_if_stale(self, key: str) -> None:
         """End a held child whose binding no longer matches what it ran under."""
@@ -5330,7 +6224,7 @@ class Bridge:
             return
         current = self.bindings.get(key)
         if (current is not live.binding
-                or self._resolved_spawn(current) != live.spawned_with):
+                or self._resolved_spawn(current, live.spawned_with[2]) != live.spawned_with):
             await self._end_live_run(key, BINDING_CHANGED)
 
     async def _end_live_run(self, key: str, why: str) -> None:
@@ -5416,6 +6310,7 @@ class Bridge:
         why = {
             BINDING_CHANGED: ("this conversation's session or settings changed "
                               "(for example /new or /model, or a bridge default)"),
+            FALLBACK_ACCOUNT_FAILED: FALLBACK_ACCOUNT_FAILED,
             ATTACHMENTS_UNREADABLE: ("the running process could not read the "
                                      "files in a new message"),
         }.get(live.ended_reason or "") if live.stopping else None
