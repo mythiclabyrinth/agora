@@ -703,11 +703,12 @@ export interface AgentUsageContext {
 
 export interface AgentUsageResponse {
   refreshing: boolean;
-  accounts: AgentUsageAccount[];
-  default_account: string | null;
-  default_reason: "primary" | "fallback";
-  primary_account: string | null;
-  thread_accounts: Record<string, string>;
+  // Older hubs omit the per-account fields.
+  accounts?: AgentUsageAccount[];
+  default_account?: string | null;
+  default_reason?: "primary" | "fallback";
+  primary_account?: string | null;
+  thread_accounts?: Record<string, string>;
 }
 
 export interface AgentUsageEvent extends AgentUsageResponse {

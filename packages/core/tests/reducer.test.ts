@@ -234,7 +234,22 @@ describe("agent usage events", () => {
       accounts, default_account: "personal", default_reason: "fallback",
       thread_accounts: {}, refreshing: false,
     });
-    expect(qc.getQueryData<AgentUsageResponse>(room)?.accounts[1]?.usage?.windows[0].used_percent).toBe(34);
+    expect(qc.getQueryData<AgentUsageResponse>(room)?.accounts?.[1]?.usage?.windows[0].used_percent).toBe(34);
+  });
+  it("preserves the panel when an older hub sends usage without an accounts array", () => {
+    const qc = new QueryClient();
+    const key = keys.agentUsage("claude");
+    const panel: AgentUsageResponse = {
+      accounts: [{ account: "work", status: "usable", usage: null, stale: false }],
+      default_account: "work",
+      thread_accounts: { "room:42": "work" },
+      refreshing: false,
+    };
+    qc.setQueryData(key, panel);
+    applyWsEvent(qc, {
+      type: "agent_usage", agent_id: "claude", refreshing: false,
+    }, { username: "me" });
+    expect(qc.getQueryData(key)).toBe(panel);
   });
 });
 

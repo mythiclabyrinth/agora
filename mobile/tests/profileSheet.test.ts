@@ -66,7 +66,7 @@ test("person profile keeps account role, email and join date", async () => {
   expect(Clipboard.setStringAsync).toHaveBeenCalledWith("devon@northwind.dev");
   act(() => tree.unmount());
 });
-const usagePanel: AgentUsageResponse = {
+const usagePanel = {
   accounts: [
     { account: "work", status: "capped", stale: true, usage: {
       agent_id: "atlas", provider: "codex", account: "work", availability: "available",
@@ -78,7 +78,7 @@ const usagePanel: AgentUsageResponse = {
   ],
   primary_account: "work", default_account: "personal", default_reason: "fallback",
   refreshing: false, thread_accounts: { "c:42": "work" },
-};
+} satisfies AgentUsageResponse;
 
 test("usage opens on the thread account and switches to an unreported account", () => {
   mockUsage = usagePanel;

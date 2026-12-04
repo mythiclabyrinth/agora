@@ -8,13 +8,16 @@ export function selectUsageAccount(
   if (!panel) return null;
   const key = context && (context.threadId === null
     ? context.channelId : `${context.channelId}:${context.threadId}`);
-  const threadAccount = key ? panel.thread_accounts[key] : undefined;
-  const selected = [choice, threadAccount, panel.default_account, panel.primary_account]
-    .map(name => panel.accounts.find(entry => entry.account === name))
-    .find(entry => entry !== undefined) ?? panel.accounts[0];
+  const routedAccount = key ? panel.thread_accounts?.[key] : undefined;
+  const accounts = panel.accounts ?? [];
+  const selected = [choice, routedAccount, panel.default_account, panel.primary_account]
+    .map(name => accounts.find(entry => entry.account === name))
+    .find(entry => entry !== undefined) ?? accounts[0];
   if (!selected) return null;
   const badges: string[] = [];
-  if (threadAccount === selected.account) badges.push("This thread");
+  if (routedAccount === selected.account) {
+    badges.push(context?.threadId === null ? "This channel" : "This thread");
+  }
   if (panel.primary_account === selected.account) badges.push("Main");
   if (panel.default_reason === "fallback" && panel.default_account === selected.account) badges.push("Fallback");
   if (selected.status === "capped") badges.push("Capped");

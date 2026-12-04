@@ -99,6 +99,7 @@ function AgentUsageRows({ agentId, live, context }: {
   const refreshing = useBoundedRefreshing(!!response?.refreshing, query.dataUpdatedAt);
   const view = selectUsageAccount(response, context, choice);
   if (!response || !view) return null;
+  const accounts = response.accounts ?? [];
   const { selected, badges } = view;
   const { account, usage, stale } = selected;
   const freshness = refreshing ? "Updating…" : usage ? `Updated ${relTime(usage.captured_at)}` : "";
@@ -110,10 +111,10 @@ function AgentUsageRows({ agentId, live, context }: {
         <strong>Usage{usage?.plan ? ` · ${usage.plan}` : ""} · {account}</strong>
         <span>{[freshness, !live && "agent offline"].filter(Boolean).join(" · ")}</span>
       </div>
-      {response.accounts.length > 1 && (
+      {accounts.length > 1 && (
         <select className="ago-profile-select ago-usage-account-select" aria-label="Usage account"
           value={account} onChange={event => setChoice(event.target.value)}>
-          {response.accounts.map(entry => <option key={entry.account} value={entry.account}>{entry.account}</option>)}
+          {accounts.map(entry => <option key={entry.account} value={entry.account}>{entry.account}</option>)}
         </select>
       )}
       {badges.length > 0 && (

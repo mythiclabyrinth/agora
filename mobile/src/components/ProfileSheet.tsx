@@ -138,6 +138,7 @@ function AgentUsageBlock({ data, live, refreshing, context }: {
   const [choice, setChoice] = React.useState<string>();
   const view = selectUsageAccount(data, context, choice);
   if (!data || !view) return null;
+  const accounts = data.accounts ?? [];
   const { selected, badges } = view;
   const { account, usage, stale } = selected;
   const freshness = refreshing ? "Updating…" : usage ? usageAge(usage.captured_at) : "";
@@ -148,9 +149,9 @@ function AgentUsageBlock({ data, live, refreshing, context }: {
         <Text style={styles.usageTitle}>USAGE{usage?.plan ? ` · ${usage.plan.toUpperCase()}` : ""} · {account}</Text>
         <Text style={styles.usageNote}>{[freshness, !live && "agent offline"].filter(Boolean).join(" · ")}</Text>
       </View>
-      {data.accounts.length > 1 && (
+      {accounts.length > 1 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.usageOptions}>
-          {data.accounts.map(entry => (
+          {accounts.map(entry => (
             <Pressable key={entry.account} accessibilityRole="button"
               accessibilityLabel={`Usage account ${entry.account}`}
               accessibilityState={{ selected: entry.account === account }}

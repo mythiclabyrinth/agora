@@ -492,6 +492,7 @@ export function applyWsEvent(
     }
     case "agent_usage": {
       const { agent_id, type: _type, ...panel } = ev as AgentUsageEvent;
+      if (!Array.isArray(panel.accounts)) break;
       qc.setQueryData<AgentUsageResponse>(keys.agentUsage(agent_id), { ...panel, refreshing: false });
       break;
     }
