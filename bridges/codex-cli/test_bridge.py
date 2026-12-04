@@ -1565,17 +1565,17 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(drained["windows"][0]["used_percent"], 91.0)
         self.assertEqual(fresh["windows"][0]["used_percent"], 3.0)
 
-    def test_clear_usage_blanks_the_panel_with_an_unavailable_snapshot(self):
+    def test_clear_usage_resets_local_view_and_preserves_cached_readings(self):
         instance = bridge.Bridge.__new__(bridge.Bridge)
         instance.agent_id = "codex-cli"
-        instance.last_usage_frame = {"type": "usage_update", "windows": [{"used_percent": 100}]}
+        snapshot = {"type": "usage_update", "windows": [{"used_percent": 100}]}
+        instance.last_usage_frame = snapshot
+        instance.fallback_usage["work"] = snapshot
         instance.send = Mock()
         instance.clear_usage()
-        frame = instance.send.call_args[0][0]
         self.assertIsNone(instance.last_usage_frame)
-        self.assertEqual(frame["availability"], "unavailable")
-        self.assertEqual(frame["account"], "default")
-        self.assertEqual(frame["windows"], [])
+        self.assertIs(instance.fallback_usage["work"], snapshot)
+        instance.send.assert_not_called()
 
     def test_rollout_rate_limits_keep_percentage_units_and_duration_labels(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1800,11 +1800,16 @@ class AccountSwitchTests(unittest.TestCase):
         self.assertIn("(active)", listing)
         self.assertIn("(ready)", listing)
 
-    def test_switch_clears_the_drained_accounts_usage(self):
+    def test_switch_retains_the_drained_accounts_usage(self):
         with tempfile.TemporaryDirectory() as tmp:
             instance = self._two(tmp)
+            snapshot = {"windows": [{"used_percent": 100}]}
+            instance.last_usage_frame = snapshot
+            instance.fallback_usage["a"] = snapshot
             instance._cmd_switch("b")
-            self.assertEqual(instance.send.call_args[0][0]["availability"], "unavailable")
+            self.assertIsNone(instance.last_usage_frame)
+            self.assertIs(instance.fallback_usage["a"], snapshot)
+            instance.send.assert_not_called()
 
     def test_child_env_pins_codex_home_to_the_active_account(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3398,6 +3403,40 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await instance.run_codex("c1", {}, binding, "continue"), "done")
             self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 91)
             self.assertIs(instance.fallback_usage["personal"], cached)
+
+    async def test_primary_failure_before_session_id_scans_fresh_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            instance = make_account_bridge(tmp, f"work:{tmp}/work")
+            instance.codex_bin = "codex"
+            instance.default_sandbox = "read-only"
+            instance.base_codex_args = []
+            instance.stop_requested = set()
+            instance.progress = Mock()
+            instance.timeout = 2
+            instance.procs = {}
+            instance.stopped_processes = set()
+            instance._developer_instructions = Mock(return_value="")
+            instance._resolved_model = Mock(return_value=None)
+            instance._relay_note_for_run = Mock(return_value=("", []))
+            instance._stage_attachments = Mock(return_value=("continue", [], None))
+            journal = instance.sessions_dir_for("work") / "today/rollout-demo-t1.jsonl"
+            journal.parent.mkdir(parents=True)
+
+            async def spawn(*_args, **_kwargs):
+                journal.write_text(json.dumps({
+                    "timestamp": bridge.datetime.now().astimezone().isoformat(),
+                    "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": 90}}},
+                }) + "\n")
+
+                async def events():
+                    yield b'{"type":"turn.failed","error":{"message":"Usage limit reached"}}\n'
+
+                return Mock(returncode=1, stdout=events(), stdin=Mock(), wait=AsyncMock())
+
+            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+                reply = await instance.run_codex("c1", {}, {"cwd": tmp}, "continue")
+            self.assertEqual(reply, "(codex error) Usage limit reached")
+            self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 90)
 
     async def test_usage_scan_attributes_legacy_duplicate_to_its_session_owner(self):
         with tempfile.TemporaryDirectory() as tmp:

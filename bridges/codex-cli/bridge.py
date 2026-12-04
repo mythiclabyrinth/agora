@@ -169,7 +169,7 @@ def read_codex_usage(thread_id: str | None = None, sessions_dir: Path | None = N
                 continue
             owner = next((owner for session, owner in (owners or {}).items()
                           if path.name.endswith(f"-{session}.jsonl")), None)
-            if shared and run_started_at is None and owner is not None and owner != account:
+            if shared and (run_started_at is None or thread_id is None) and owner is not None and owner != account:
                 continue
             boundary = _usage_copy_boundary(path)
             with path.open("rb") as fh:
@@ -229,7 +229,9 @@ def read_codex_usage(thread_id: str | None = None, sessions_dir: Path | None = N
                     captured_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
                 except ValueError:
                     pass
-            if shared and run_started_at is not None and (captured_at is None or captured_at < run_started_at):
+            if (shared or thread_id is None) and run_started_at is not None and (
+                captured_at is None or captured_at < run_started_at
+            ):
                 continue
             return {
                 "provider": "codex", "availability": "available",
@@ -1880,7 +1882,7 @@ class Bridge:
     async def _read_account_usage(self, account: str, thread_id: str | None, *,
                                   run_started_at: float | None = None) -> dict | None:
         other_sessions = tuple(home / "sessions" for name, home in self.accounts.items() if name != account)
-        options = {}
+        options = {"run_started_at": run_started_at} if run_started_at is not None else {}
         if other_sessions:
             owners: dict[str, str | None] = {}
             for binding in getattr(self, "bindings", {}).values():
@@ -1950,23 +1952,10 @@ class Bridge:
             self._update_usage_panel()
 
     def clear_usage(self) -> None:
-        """Blank the usage panel, used right after an account switch.
-
-        The account we just moved to keeps its rollouts in its own CODEX_HOME
-        and has none until its first run, so read_codex_usage() finds nothing
-        and the hub would otherwise keep showing the account we just left —
-        likely the one sitting at 100%. The hub accepts an "unavailable"
-        snapshot with no windows for exactly this.
-        """
+        """Reset the primary's local view while retaining per-account readings."""
         self.last_usage_frame = None
         self._usage_blank_at = time.time()
-        if self._update_usage_panel():
-            return
-        self.send({
-            "type": "usage_update", "agent_id": self.agent_id, "provider": "codex",
-            "account": getattr(self, "account", "default"),
-            "availability": "unavailable", "windows": [], "captured_at": self._usage_blank_at,
-        })
+        self._update_usage_panel()
 
     def post(self, key_frame: dict, text: str, tldr: str | None = None,
              attachments: list[dict] | None = None) -> None:
@@ -4392,7 +4381,7 @@ class Bridge:
                             break
                     await proc.wait()
                     usage_thread = new_session_id or binding.get("session_id")
-                    if usage_thread and run_account == self.account:
+                    if run_account == self.account:
                         await self.refresh_usage(usage_thread, run_started_at=run_started_at)
                     elif usage_thread and (
                         self._fallback_order(binding) or getattr(self, "_sent_account_usage", None) is not None

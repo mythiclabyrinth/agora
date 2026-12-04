@@ -4649,12 +4649,17 @@ async fn agent_usage(
         return Err(err(StatusCode::NOT_FOUND, "Unknown agent"));
     }
     let mut panel = state.hub.agent_usage_panel(&agent_id, &user.username, user.instance_admin);
-    let stale_or_missing = panel["accounts"].as_array().is_none_or(|accounts| {
-        accounts.is_empty() || accounts.iter().any(|entry| {
-            entry["stale"] == true || entry["usage"]["captured_at"].as_f64()
-                .is_none_or(|at| crate::store::now() - at >= 300.0)
-        })
-    });
+    let now = crate::store::now();
+    // A configured account may never produce a reading. Refresh if the
+    // panel has nothing to show, or if an actual reading needs updating.
+    let needs_refresh = |usage: &Value| {
+        usage["captured_at"].as_f64().is_none_or(|at| now - at >= 300.0)
+    };
+    let stale_or_missing = needs_refresh(&panel["usage"])
+        || panel["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|entry| {
+            !entry["usage"].is_null()
+                && (entry["stale"] == true || needs_refresh(&entry["usage"]))
+        }));
     panel["refreshing"] = json!(stale_or_missing && state.hub.request_agent_usage_refresh(&agent_id));
     Ok(Json(panel))
 }
@@ -7761,6 +7766,42 @@ mod tests {
         assert_eq!(response["stale"], true);
         assert_eq!(response["default_account"], "default");
         assert_eq!(response["accounts"][0]["usage"], response["usage"]);
+    }
+
+    #[tokio::test]
+    async fn agent_usage_endpoint_ignores_unreported_accounts_when_display_is_fresh() {
+        let (state, _dir) = test_state();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.hub.register_agent(AgentHandle {
+            agent_id: "codex".into(), agent_name: "Codex".into(), requires_mention: false,
+            bot_loop_limit: None, wants_context_feed: false, schedules: false, has_avatar: false,
+            avatar_v: 0, source: "pairing:test".into(), conn_id: state.hub.next_conn_id(), tx,
+        });
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {}", state.config.admin_key()).parse().unwrap());
+        let usage = json!({"account": "work", "availability": "available",
+                           "windows": [{"key": "weekly", "used_percent": 25}]});
+        state.hub.store.set_agent_usage("codex", "codex", &usage, crate::store::now());
+        for default in ["work", "personal"] {
+            state.hub.store.set_agent_usage_routing("codex", &json!({
+                "accounts": [{"account": "work"}, {"account": "personal"}],
+                "primary_account": "work", "default_account": default,
+            }));
+            let panel = agent_usage(
+                State(state.clone()), Path("codex".into()), Query(HashMap::new()), headers.clone(),
+            ).await.unwrap().0;
+            assert_eq!(panel["usage"]["account"], "work");
+            assert_eq!(panel["accounts"][1]["usage"], Value::Null);
+            assert_eq!(panel["refreshing"], false);
+            assert!(rx.try_recv().is_err());
+        }
+
+        state.hub.store.set_agent_usage("codex", "codex", &usage, crate::store::now() - 301.0);
+        let panel = agent_usage(
+            State(state), Path("codex".into()), Query(HashMap::new()), headers,
+        ).await.unwrap().0;
+        assert_eq!(panel["refreshing"], true);
+        assert_eq!(rx.try_recv().unwrap()["type"], "usage_refresh");
     }
 
     #[tokio::test]

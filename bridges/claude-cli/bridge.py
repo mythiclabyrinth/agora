@@ -2237,14 +2237,14 @@ class Bridge:
             self._update_usage_panel()
 
     def clear_usage(self) -> None:
+        """Reset the primary's local view while retaining per-account readings."""
         self.last_usage_frame = {
             "type": "usage_update", "agent_id": self.agent_id,
             "account": getattr(self, "account", "default"),
             "provider": "claude", "availability": "unavailable",
             "captured_at": time.time(), "windows": [],
         }
-        if not self._update_usage_panel():
-            self.send(self.last_usage_frame)
+        self._update_usage_panel()
 
     def post(self, key_frame: dict, text: str, tldr: str | None = None,
              attachments: list[dict] | None = None) -> bool:
