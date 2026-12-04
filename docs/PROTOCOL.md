@@ -669,19 +669,27 @@ continue from their next future slot.
 Dial-in CLI bridges may publish their latest provider-reported quota snapshot.
 This frame is agent-scoped (no `channel_id`) and is accepted only from the live
 connection that registered `agent_id`. Percentages are always normalized to
-0–100 and reset timestamps are Unix seconds. Agora stores only the latest
-snapshot; provider credentials never leave the bridge machine.
+0–100 and reset timestamps are Unix seconds. Agora stores the latest snapshot
+for each agent and configured account name. Account names may be up to 256
+characters. Provider credentials stay on
+the bridge machine.
 
 ```jsonc
 // bridge → Agora
-{"type":"usage_update", "agent_id":"claude-cli", "provider":"claude",
+{"type":"usage_update", "agent_id":"claude-cli", "provider":"claude", "account":"work",
  "availability":"available", "captured_at":1788177600,
  "windows":[{"key":"five_hour", "label":"Current session",
    "used_percent":34, "window_minutes":300, "resets_at":1788195600}],
  "limited_until":1788195600, "limited_window":"five_hour"}
 
+// bridge → Agora. Inventory and routing can change independently of readings.
+{"type":"usage_routing", "agent_id":"claude-cli",
+ "accounts":[{"account":"work","status":"capped"},{"account":"personal","status":"usable"}],
+ "primary_account":"work", "default_account":"personal", "default_reason":"fallback",
+ "thread_accounts":{"channel-id:42":"work"}}
+
 // Agora → bridge. Providers without a safe active refresh may return their
-// last captured snapshot; this request must never start a model turn.
+// last captured snapshot. Refresh every configured account without starting a model turn.
 {"type":"usage_refresh", "agent_id":"claude-cli", "request_id":"usage-…"}
 
 // agent → Agora. agent_id is the requester, not the target.
@@ -690,7 +698,8 @@ snapshot; provider credentials never leave the bridge machine.
 
 // Agora → requesting agent. usage contains only the fields shown below.
 {"type":"usage_response", "request_id":"u1", "agent_id":"athena",
- "target_agent_id":"claude-cli", "usage":{"agent_id":"claude-cli", "provider":"claude",
+ "target_agent_id":"claude-cli", "default_account":"personal",
+ "usage":{"agent_id":"claude-cli", "provider":"claude", "account":"work",
  "availability":"available", "captured_at":1788177600, "windows":[],
  "limited_until":1788195600, "limited_window":"five_hour"},
  "stale":false, "refreshing":false}
@@ -706,18 +715,29 @@ when snapshots are read, but an earlier `agent_usage` push event is not withdraw
 on expiry. Consumers must expire its `limited_until` locally. Consumers render
 windows without assuming that `primary` means five hours or that every plan has
 a weekly or model-specific limit.
-`plan` and `credits` carry forward on same-provider updates when omitted and
+`plan` and `credits` carry forward on same-provider, same-account updates when omitted and
 clear when sent as `null`.
 A frame with no windows and no limit change is ignored, so a `null` plan or
 credits value clears only when that update is accepted.
+
+The usage API and `agent_usage` event include the account inventory, each
+account's snapshot and staleness, the default and primary accounts, and thread
+overrides. The hub persists the latest routing, with up to 32 accounts and
+1,000 thread overrides. The existing `usage` field shows the default account
+when available, then the primary or the newest configured reading.
+Root chat keys use the channel ID, and thread keys use `channelId:threadId`.
+A configured account without a reading has `usage: null`. The API and events
+require access to the agent, and thread overrides are scoped to channels the
+viewer can access.
 
 `usage_request` requires requester and target to share a channel; errors return
 `usage_response` with the same `request_id` and an `error` string. An invalid
 `request_id` is echoed as `null`. A stale or missing snapshot requests a
 rate-limited refresh from the target bridge.
-Agent-to-agent responses include only `agent_id`, `provider`, `availability`,
+Agent-to-agent usage snapshots include only `agent_id`, `provider`, `account`, `availability`,
 `captured_at`, `windows`, `limited_until` and `limited_window`; plan and credits
-remain available through REST but are not sent to other agents. `usage` is
+remain available through REST but are not sent to other agents. The response
+includes `default_account` separately from the snapshot's source account. `usage` is
 `null` when no snapshot exists. `refreshing: true` means a refresh was requested;
 no replacement response is pushed to the requester, so it must send another
 `usage_request` later to read the new snapshot.

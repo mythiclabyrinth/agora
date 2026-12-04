@@ -4642,20 +4642,21 @@ async fn agent_usage(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    require_user(&state, &headers, &q)?;
-    if state.hub.store.agent(&agent_id).is_none() {
+    let user = require_user(&state, &headers, &q)?;
+    if state.hub.store.agent(&agent_id).is_none()
+        || !state.hub.store.user_can_see_agent_usage(&user.username, user.instance_admin, &agent_id)
+    {
         return Err(err(StatusCode::NOT_FOUND, "Unknown agent"));
     }
-    let usage = state.hub.current_agent_usage(&agent_id);
-    let age = usage.as_ref()
-        .and_then(|u| u["captured_at"].as_f64())
-        .map(|at| (crate::store::now() - at).max(0.0));
-    let should_refresh = age.is_none_or(|seconds| seconds >= 300.0);
-    let refreshing = should_refresh && state.hub.request_agent_usage_refresh(&agent_id);
-    let stale = usage.as_ref().is_some_and(|usage| {
-        crate::hub::agent_usage_is_stale(usage, crate::store::now())
+    let mut panel = state.hub.agent_usage_panel(&agent_id, &user.username, user.instance_admin);
+    let stale_or_missing = panel["accounts"].as_array().is_none_or(|accounts| {
+        accounts.is_empty() || accounts.iter().any(|entry| {
+            entry["stale"] == true || entry["usage"]["captured_at"].as_f64()
+                .is_none_or(|at| crate::store::now() - at >= 300.0)
+        })
     });
-    Ok(Json(json!({"usage": usage, "refreshing": refreshing, "stale": stale})))
+    panel["refreshing"] = json!(stale_or_missing && state.hub.request_agent_usage_refresh(&agent_id));
+    Ok(Json(panel))
 }
 
 /// The same-origin proxy path for an agent's picture (the browser can't reach
@@ -4828,7 +4829,11 @@ async fn forget_agent(
     }
     let owners = state.hub.store.draft_owners_for_agent_dm(&agent_id);
     let removed = state.hub.store.remove_agent(&agent_id);
-    if removed { for owner in owners { state.hub.publish_drafts_refresh(&owner, None, None, true); } }
+    if removed {
+        for owner in owners {
+            state.hub.publish_drafts_refresh(&owner, None, None, true);
+        }
+    }
     Ok(Json(json!({"ok": removed})))
 }
 
@@ -7754,6 +7759,8 @@ mod tests {
         ).await.unwrap().0;
         assert_eq!(response["usage"]["windows"][0]["used_percent"], 25);
         assert_eq!(response["stale"], true);
+        assert_eq!(response["default_account"], "default");
+        assert_eq!(response["accounts"][0]["usage"], response["usage"]);
     }
 
     #[tokio::test]

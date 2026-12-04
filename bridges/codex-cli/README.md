@@ -314,10 +314,8 @@ and configured name. What you need to know:
   equally, no account is reported as logged out while it is set. Note
   `codex login status` says *"Not logged in"* in that case — it only reports the
   file-based ChatGPT login, so don't use it to judge a key-only setup.
-- **Usage goes blank until the first run.** Quota counters are also per-home, so
-  the account you just moved to has none yet. The usage panel clears on switch
-  and fills in after the first reply — rather than keeping the drained account's
-  numbers on screen.
+- **Each account keeps its last usage reading.** An account without a reading
+  gets one after Codex first records usage there.
 - `/status` shows the active account when more than one is configured.
 
 Unset `CODEX_ACCOUNTS` (the default) and everything behaves exactly as before:
@@ -330,13 +328,14 @@ the same situation as two personal plans.
 
 ### Fallback
 
-With bridge-wide fallback enabled, the usage panel follows the account selected
-for unpinned threads using the bridge defaults. Its label explains the move.
-Thread pins and thread-level fallback overrides do not choose the panel account.
-If the selected account has no usage data yet, the panel keeps the last known
-numbers labelled with their source account while it refreshes.
-When session copying is off, the label says “new chats” because existing
-sessions stay on their owning account.
+The bridge publishes usage separately for every configured account. With
+bridge-wide fallback enabled, the usage panel defaults to the account selected
+for unpinned threads. Thread-level pins and fallback overrides affect the
+thread's account without changing the bridge-wide default. Codex reads local
+session files. Copied history contributes no usage until Codex writes new
+records in that account. When accounts share a sessions folder, a background
+scan is reserved for the primary. Other accounts keep their own readings from
+turns with fresh usage records.
 
 Enable the bridge default with `CODEX_FALLBACK=1`. The selected
 account is tried first, then the remaining configured accounts in order.

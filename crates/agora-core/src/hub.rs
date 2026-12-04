@@ -564,6 +564,32 @@ struct HubState {
     last_fire_maintenance: f64,
 }
 
+fn usage_account_name(value: &Value) -> Option<&str> {
+    value.as_str().filter(|name| !name.is_empty() && name.chars().take(257).count() <= 256)
+}
+
+// The old panel can display only one snapshot. Keep sourced primary usage
+// visible when the selected fallback has no reading yet.
+fn preferred_usage<'a>(snapshots: &'a [Value], routing: Option<&Value>) -> Option<&'a Value> {
+    let Some(routing) = routing else { return snapshots.first() };
+    ["default_account", "primary_account"].iter()
+        .find_map(|key| snapshots.iter().find(|usage| usage["account"] == routing[*key]))
+        .or_else(|| {
+            let accounts = routing["accounts"].as_array()?;
+            snapshots.iter().find(|usage| accounts.iter().any(|entry| entry["account"] == usage["account"]))
+        })
+}
+
+fn usage_without_expired_limit(mut usage: Value, now: f64) -> Value {
+    if usage["limited_until"].as_i64().is_some_and(|until| until <= now as i64) {
+        if let Some(object) = usage.as_object_mut() {
+            object.remove("limited_until");
+            object.remove("limited_window");
+        }
+    }
+    usage
+}
+
 pub(crate) fn agent_usage_is_stale(usage: &Value, now_s: f64) -> bool {
     usage["captured_at"].as_f64()
         .is_some_and(|at| (now_s - at).max(0.0) >= 900.0)
@@ -942,14 +968,104 @@ impl Hub {
     }
 
     pub fn current_agent_usage(&self, agent_id: &str) -> Option<Value> {
-        let mut usage = self.store.agent_usage(agent_id)?;
-        if usage["limited_until"].as_i64().is_some_and(|until| until <= now() as i64) {
-            if let Some(object) = usage.as_object_mut() {
-                object.remove("limited_until");
-                object.remove("limited_window");
+        let routing = self.store.agent_usage_routing(agent_id);
+        let snapshots = self.store.agent_usage_snapshots(agent_id, None);
+        preferred_usage(&snapshots, routing.as_ref()).cloned()
+            .map(|usage| usage_without_expired_limit(usage, now()))
+    }
+
+    pub fn agent_usage_panel(&self, agent_id: &str, username: &str, privileged: bool) -> Value {
+        let routing = self.store.agent_usage_routing(agent_id);
+        let now = now();
+        let snapshots = self.store.agent_usage_snapshots(agent_id, None);
+        let mut thread_accounts = serde_json::Map::new();
+        let (accounts, default, reason, primary) = if let Some(routing) = &routing {
+            if let Some(threads) = routing["thread_accounts"].as_object() {
+                for (key, account) in threads {
+                    let channel = key.rsplit_once(':')
+                        .filter(|(_, suffix)| suffix.parse::<i64>().is_ok())
+                        .map_or(key.as_str(), |(channel, _)| channel);
+                    if self.store.agent_in_channel(agent_id, channel)
+                        && self.store.channel(channel).is_some_and(|room| {
+                            (privileged && room["kind"] != "agent_dm")
+                                || self.store.user_can_see_channel(username, channel)
+                        })
+                    {
+                        thread_accounts.insert(key.clone(), account.clone());
+                    }
+                }
+            }
+            (routing["accounts"].as_array().cloned().unwrap_or_default(),
+             routing["default_account"].clone(), routing["default_reason"].clone(),
+             routing["primary_account"].clone())
+        } else {
+            let default = snapshots.first().map(|usage| usage["account"].clone()).unwrap_or(Value::Null);
+            let accounts = snapshots.iter().map(|usage| json!({"account": usage["account"]})).collect();
+            (accounts, default.clone(), json!("primary"), default)
+        };
+        let entries: Vec<Value> = accounts.into_iter().map(|entry| {
+            let usage = snapshots.iter().find(|usage| usage["account"] == entry["account"])
+                .cloned().map(|usage| usage_without_expired_limit(usage, now));
+            let stale = usage.as_ref().is_some_and(|usage| agent_usage_is_stale(usage, now));
+            json!({"account": entry["account"], "status": entry["status"],
+                   "usage": usage, "stale": stale})
+        }).collect();
+        let selected = preferred_usage(&snapshots, routing.as_ref())
+            .cloned().map(|usage| usage_without_expired_limit(usage, now));
+        let stale = selected.as_ref().is_some_and(|usage| agent_usage_is_stale(usage, now));
+        json!({
+            "accounts": entries, "default_account": default, "default_reason": reason,
+            "primary_account": primary, "thread_accounts": thread_accounts,
+            "usage": selected, "stale": stale,
+            "refreshing": false
+        })
+    }
+
+    fn broadcast_agent_usage(&self, agent_id: &str) {
+        let targets: Vec<_> = self.state.lock().unwrap().sockets.iter()
+            .map(|s| (s.username.clone(), s.privileged, s.tx.clone())).collect();
+        for (username, privileged, tx) in targets {
+            if self.store.user_can_see_agent_usage(&username, privileged, agent_id) {
+                let mut event = self.agent_usage_panel(agent_id, &username, privileged);
+                event["type"] = json!("agent_usage");
+                event["agent_id"] = json!(agent_id);
+                let _ = tx.send(event);
             }
         }
-        Some(usage)
+    }
+
+    fn accept_usage_routing(&self, agent_id: &str, frame: &Value) {
+        let Some(raw_accounts) = frame["accounts"].as_array() else { return };
+        let Some(default) = usage_account_name(&frame["default_account"]) else { return };
+        let Some(primary) = usage_account_name(&frame["primary_account"]) else { return };
+        let mut seen = HashSet::new();
+        let mut accounts = Vec::new();
+        let reserved = if primary == default { 1 } else { 2 };
+        let mut other_accounts = 0;
+        for entry in raw_accounts {
+            let Some(name) = usage_account_name(&entry["account"]) else { continue };
+            if seen.contains(name) { continue; }
+            if name != primary && name != default {
+                if other_accounts >= 32 - reserved { continue; }
+                other_accounts += 1;
+            }
+            seen.insert(name);
+            let status = entry["status"].as_str().filter(|status| {
+                matches!(*status, "usable" | "capped" | "limited" | "unavailable")
+            }).unwrap_or("usable");
+            accounts.push(json!({"account": name, "status": status}));
+        }
+        if !seen.contains(default) || !seen.contains(primary) { return; }
+        let threads: serde_json::Map<String, Value> = frame["thread_accounts"].as_object().into_iter()
+            .flatten().filter(|(key, account)| {
+                key.len() <= 512 && account.as_str().is_some_and(|name| seen.contains(name))
+            }).take(1000).map(|(key, account)| (key.to_owned(), account.clone())).collect();
+        let routing = json!({"accounts": accounts, "default_account": default, "primary_account": primary,
+                             "default_reason": if default == primary { "primary" } else { "fallback" },
+                             "thread_accounts": threads});
+        if self.store.set_agent_usage_routing(agent_id, &routing) {
+            self.broadcast_agent_usage(agent_id);
+        }
     }
 
     fn accept_agent_usage(&self, agent_id: &str, frame: &Value) {
@@ -982,7 +1098,15 @@ impl Hub {
         let limited_window = frame["limited_window"].as_str()
             .filter(|window| !window.is_empty() && window.len() <= 64
                 && window.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'));
-        let previous = self.current_agent_usage(agent_id)
+        if frame.get("account").is_some_and(|value| !value.is_null() && usage_account_name(value).is_none()) {
+            return;
+        }
+        let account = usage_account_name(&frame["account"]).map(str::to_owned)
+            .or_else(|| self.current_agent_usage(agent_id)
+                .and_then(|usage| usage["account"].as_str().map(str::to_owned)))
+            .unwrap_or_else(|| "default".to_owned());
+        let previous = self.store.agent_usage_snapshots(agent_id, Some(&account))
+            .into_iter().next().map(|usage| usage_without_expired_limit(usage, now_s))
             .filter(|usage| usage["provider"].as_str() == Some(provider));
         let expired_submitted_limit = availability == "available" && submitted_limit
             .is_some_and(|value| value.is_null()
@@ -1009,9 +1133,6 @@ impl Hub {
         let previous_plan = if availability == "available" && frame.get("plan").is_none() {
             previous.as_ref().and_then(|usage| usage["plan"].as_str())
         } else { None };
-        let previous_account = if availability == "available" && frame.get("account").is_none() {
-            previous.as_ref().and_then(|usage| usage["account"].as_str())
-        } else { None };
         let previous_credits = if availability == "available" && frame.get("credits").is_none() {
             previous.as_ref().and_then(|usage| usage.get("credits")).filter(|credits| credits.is_object())
         } else { None };
@@ -1019,7 +1140,7 @@ impl Hub {
             "agent_id": agent_id, "provider": provider, "availability": availability,
             "captured_at": captured_at, "windows": windows,
             "plan": frame["plan"].as_str().or(previous_plan).map(|s| s.chars().take(64).collect::<String>()),
-            "account": frame["account"].as_str().or(previous_account).map(|s| s.chars().take(64).collect::<String>()),
+            "account": account,
             "credits": frame.get("credits").filter(|v| v.as_object().is_some_and(|object|
                 ["has_credits", "unlimited", "balance"].iter().any(|key| object.contains_key(*key))))
                 .or(previous_credits).map(|credits| json!({
@@ -1035,10 +1156,7 @@ impl Hub {
             }
         }
         self.store.set_agent_usage(agent_id, provider, &snapshot, captured_at);
-        let stale = agent_usage_is_stale(&snapshot, now_s);
-        let event = json!({"type": "agent_usage", "agent_id": agent_id, "usage": snapshot, "stale": stale});
-        let targets: Vec<UnboundedSender<Value>> = self.state.lock().unwrap().sockets.iter().map(|s| s.tx.clone()).collect();
-        for tx in targets { let _ = tx.send(event.clone()); }
+        self.broadcast_agent_usage(agent_id);
     }
 
     /// Whether this exact pairing credential owns the live socket that
@@ -2493,6 +2611,10 @@ impl Hub {
             self.accept_agent_usage(&agent_id, frame);
             return;
         }
+        if frame["type"].as_str() == Some("usage_routing") {
+            self.accept_usage_routing(&agent_id, frame);
+            return;
+        }
         if frame["type"].as_str() == Some("usage_request") {
             self.handle_usage_request(&agent_id, frame);
             return;
@@ -2856,7 +2978,12 @@ impl Hub {
             return;
         }
         response["target_agent_id"] = json!(target);
-        let usage = self.current_agent_usage(&target);
+        let routing = self.store.agent_usage_routing(&target);
+        let snapshots = self.store.agent_usage_snapshots(&target, None);
+        let usage = preferred_usage(&snapshots, routing.as_ref()).cloned()
+            .map(|snapshot| usage_without_expired_limit(snapshot, now()));
+        response["default_account"] = routing.as_ref().map(|routing| routing["default_account"].clone())
+            .or_else(|| usage.as_ref().map(|snapshot| snapshot["account"].clone())).unwrap_or(Value::Null);
         let age = usage.as_ref().and_then(|u| u["captured_at"].as_f64())
             .map(|at| (now() - at).max(0.0));
         let should_refresh = age.is_none_or(|seconds| seconds >= 300.0);
@@ -2864,7 +2991,7 @@ impl Hub {
         let stale = usage.as_ref().is_some_and(|u| agent_usage_is_stale(u, now()));
         response["usage"] = json!(usage.as_ref().map(|snapshot| {
             let mut visible = json!({});
-            for field in ["agent_id", "provider", "availability", "captured_at",
+            for field in ["agent_id", "provider", "account", "availability", "captured_at",
                 "windows", "limited_until", "limited_window"] {
                 if let Some(value) = snapshot.get(field) {
                     visible[field] = value.clone();
@@ -5457,7 +5584,9 @@ mod tests {
         let h = hub();
         let _rx_agent = add_agent(&h, "bot-a", "Bot A", false);
         let (tx_ui, mut rx_ui) = unbounded_channel();
-        h.attach_socket("tom", false, tx_ui);
+        h.attach_socket("tom", true, tx_ui);
+        let (tx_other, mut rx_other) = unbounded_channel();
+        h.attach_socket("other", false, tx_other);
         h.handle_agent_frame(&json!({
             "type": "usage_update", "agent_id": "bot-a", "provider": "claude",
             "captured_at": now(), "windows": [
@@ -5471,12 +5600,137 @@ mod tests {
         let event = rx_ui.try_recv().unwrap();
         assert_eq!(event["type"], "agent_usage");
         assert_eq!(event["stale"], false);
+        assert!(rx_other.try_recv().is_err());
+    }
+
+    #[test]
+    fn usage_panel_keeps_account_data_and_routing_separate() {
+        let h = hub();
+        let _agent = add_agent(&h, "bot", "Bot", false);
+        let long_name = "personal".repeat(10);
+        let (tx, mut rx) = unbounded_channel();
+        h.attach_socket("viewer", true, tx);
+        h.handle_agent_frame(&json!({
+            "type": "usage_routing", "agent_id": "bot", "primary_account": "work",
+            "default_account": long_name,
+            "accounts": [{"account": "work", "status": "capped"}, {"account": long_name}, {"account": "unused"}],
+            "thread_accounts": {"unknown:42": "work"}
+        }));
+        let routing = rx.try_recv().unwrap();
+        assert_eq!(routing["default_reason"], "fallback");
+        assert_eq!(routing["thread_accounts"], json!({}));
+        assert_eq!(routing["accounts"][2]["usage"], Value::Null);
+        let captured = now();
+        for (account, percent, age) in [("work", 95, 901.0), (long_name.as_str(), 15, 0.0)] {
+            h.handle_agent_frame(&json!({
+                "type": "usage_update", "agent_id": "bot", "provider": "claude",
+                "account": account, "captured_at": captured - age,
+                "windows": [{"key": "five_hour", "used_percent": percent}]
+            }));
+        }
+        let panel = h.agent_usage_panel("bot", "viewer", true);
+        assert_eq!(panel["default_account"], long_name);
+        assert_eq!(panel["usage"]["windows"][0]["used_percent"], 15.0);
+        assert_eq!(panel["accounts"][0]["usage"]["windows"][0]["used_percent"], 95.0);
+        assert_eq!(panel["accounts"][0]["stale"], true);
+        assert_eq!(panel["accounts"][1]["stale"], false);
+    }
+
+    #[test]
+    fn offline_usage_panel_preserves_last_routing_and_uses_primary_while_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("usage.db");
+        {
+            let h = Hub::new(Arc::new(Store::open(&database).unwrap()));
+            let _agent = add_agent(&h, "bot", "Bot", false);
+            for (account, used) in [("work", 95), ("removed", 40)] {
+                h.handle_agent_frame(&json!({
+                    "type": "usage_update", "agent_id": "bot", "provider": "codex", "account": account,
+                    "captured_at": now(), "windows": [{"key": "primary", "used_percent": used}],
+                }));
+            }
+            h.handle_agent_frame(&json!({
+                "type": "usage_routing", "agent_id": "bot", "primary_account": "work",
+                "default_account": "personal", "accounts": [{"account": "work"}, {"account": "personal"}],
+            }));
+            assert_eq!(h.current_agent_usage("bot").unwrap()["account"], "work");
+        }
+        let h = Hub::new(Arc::new(Store::open(&database).unwrap()));
+        let panel = h.agent_usage_panel("bot", "viewer", true);
+        assert_eq!(panel["default_account"], "personal");
+        assert_eq!(panel["usage"]["account"], "work");
+        assert_eq!(panel["accounts"].as_array().unwrap().len(), 2);
+        assert_eq!(panel["accounts"][1]["usage"], Value::Null);
+        assert_eq!(h.current_agent_usage("bot").unwrap()["account"], "work");
+        assert!(!h.request_agent_usage_refresh("bot"));
+        assert!(!h.request_agent_usage_refresh("bot"));
+        assert!(h.state.lock().unwrap().last_usage_refresh.is_empty());
+    }
+
+    #[test]
+    fn usage_routing_rejects_oversized_names_and_bounds_inventory_and_threads() {
+        let h = hub();
+        let _agent = add_agent(&h, "bot", "Bot", false);
+        let oversize = "x".repeat(257);
+        let mut accounts = vec![json!({"account": oversize})];
+        accounts.extend((0..40).map(|i| json!({"account": format!("account-{i}")})));
+        accounts.extend([json!({"account": "work"}), json!({"account": "personal"})]);
+        let threads: serde_json::Map<String, Value> =
+            (0..1010).map(|i| (format!("room:{i}"), json!("work"))).collect();
+        h.handle_agent_frame(&json!({
+            "type": "usage_routing", "agent_id": "bot", "primary_account": "work",
+            "default_account": "personal", "accounts": accounts, "thread_accounts": threads,
+        }));
+        let routing = h.store.agent_usage_routing("bot").unwrap();
+        assert_eq!(routing["accounts"].as_array().unwrap().len(), 32);
+        assert_eq!(routing["accounts"][30]["account"], "work");
+        assert_eq!(routing["accounts"][31]["account"], "personal");
+        assert!(!routing["accounts"].as_array().unwrap().iter().any(|entry| entry["account"] == oversize));
+        assert_eq!(routing["thread_accounts"].as_object().unwrap().len(), 1000);
+        h.handle_agent_frame(&json!({
+            "type": "usage_update", "agent_id": "bot", "provider": "codex", "account": oversize,
+            "windows": [{"key": "primary", "used_percent": 15}],
+        }));
+        assert!(h.store.agent_usage_snapshots("bot", None).is_empty());
+    }
+
+    #[test]
+    fn usage_routing_broadcast_hides_thread_overrides_from_other_channels() {
+        let h = hub();
+        let _agent = add_agent(&h, "bot", "Bot", false);
+        let public_to_viewer = setup_channel(&h, &["bot"]);
+        let group = h.store.channel(&public_to_viewer).unwrap();
+        let group_id = group["group_id"].as_str().unwrap();
+        let private = h.store.create_channel(group_id, "private", "");
+        let private_id = private["id"].as_str().unwrap();
+        h.store.create_user("viewer", "Viewer", None, "member");
+        h.store.add_member(group_id, "user", "viewer", "member", Some(&public_to_viewer));
+
+        let (tx, mut events) = unbounded_channel();
+        h.attach_socket("viewer", false, tx);
+        let (outside, mut outsider_events) = unbounded_channel();
+        h.attach_socket("outsider", false, outside);
+        let visible_key = format!("{public_to_viewer}:42");
+        let hidden_key = format!("{private_id}:43");
+        h.handle_agent_frame(&json!({
+            "type": "usage_routing", "agent_id": "bot", "primary_account": "work",
+            "default_account": "work", "accounts": [{"account": "work"}, {"account": "personal"}],
+            "thread_accounts": {(&visible_key): "personal", (&hidden_key): "personal"}
+        }));
+
+        assert!(h.store.user_can_see_agent_usage("viewer", false, "bot"));
+        assert!(!h.store.user_can_see_agent_usage("outsider", false, "bot"));
+        let event = events.try_recv().unwrap();
+        assert_eq!(event["thread_accounts"][&visible_key], "personal");
+        assert!(event["thread_accounts"].get(&hidden_key).is_none());
+        assert!(outsider_events.try_recv().is_err());
     }
 
     #[test]
     fn malformed_usage_update_preserves_the_last_good_snapshot() {
         let h = hub();
         let _rx_agent = add_agent(&h, "bot-a", "Bot A", false);
+        setup_channel(&h, &["bot-a"]);
         let (tx_ui, mut rx_ui) = unbounded_channel();
         h.attach_socket("tom", false, tx_ui);
         h.handle_agent_frame(&json!({
@@ -5494,7 +5748,7 @@ mod tests {
     }
 
     #[test]
-    fn usage_account_is_capped_and_carried_when_omitted() {
+    fn usage_account_keeps_full_name_and_is_carried_when_omitted() {
         let h = hub();
         let _agent = add_agent(&h, "bot-a", "Bot A", false);
         h.handle_agent_frame(&json!({
@@ -5502,12 +5756,12 @@ mod tests {
             "account": "a".repeat(70), "captured_at": now(),
             "windows": [{"key": "weekly", "used_percent": 25}]
         }));
-        assert_eq!(h.current_agent_usage("bot-a").unwrap()["account"].as_str().unwrap().len(), 64);
+        assert_eq!(h.current_agent_usage("bot-a").unwrap()["account"].as_str().unwrap().len(), 70);
         h.handle_agent_frame(&json!({
             "type": "usage_update", "agent_id": "bot-a", "provider": "claude",
             "captured_at": now(), "windows": [{"key": "weekly", "used_percent": 30}]
         }));
-        assert_eq!(h.current_agent_usage("bot-a").unwrap()["account"].as_str().unwrap().len(), 64);
+        assert_eq!(h.current_agent_usage("bot-a").unwrap()["account"].as_str().unwrap().len(), 70);
     }
 
     #[test]
@@ -5534,6 +5788,10 @@ mod tests {
         setup_channel(&h, &["bot-a", "bot-b", "bot-d"]);
         let _duplicate_name = add_agent(&h, "bot-c", "Bot B", false);
         h.handle_agent_frame(&json!({
+            "type": "usage_routing", "agent_id": "bot-b", "primary_account": "work",
+            "default_account": "personal", "accounts": [{"account": "work"}, {"account": "personal"}],
+        }));
+        h.handle_agent_frame(&json!({
             "type": "usage_request", "request_id": "allowed", "agent_id": "bot-a",
             "target_agent_id": "bot-b"
         }));
@@ -5542,7 +5800,8 @@ mod tests {
         assert_eq!(allowed["usage"]["limited_until"], until);
         assert_eq!(allowed["usage"]["limited_window"], "five_hour");
         assert!(allowed["usage"].get("plan").is_none());
-        assert!(allowed["usage"].get("account").is_none());
+        assert_eq!(allowed["usage"]["account"], "work");
+        assert_eq!(allowed["default_account"], "personal");
         assert!(allowed["usage"].get("credits").is_none());
         assert_eq!(h.current_agent_usage("bot-b").unwrap()["plan"], "Pro");
         assert_eq!(h.current_agent_usage("bot-b").unwrap()["account"], "work");
@@ -5869,6 +6128,7 @@ mod tests {
     fn usage_update_broadcasts_server_computed_staleness() {
         let h = hub();
         let _rx_agent = add_agent(&h, "bot-a", "Bot A", false);
+        setup_channel(&h, &["bot-a"]);
         let (tx_ui, mut rx_ui) = unbounded_channel();
         h.attach_socket("tom", false, tx_ui);
         h.handle_agent_frame(&json!({
@@ -5883,6 +6143,7 @@ mod tests {
     fn usage_update_is_stale_when_a_reset_window_has_passed() {
         let h = hub();
         let _rx_agent = add_agent(&h, "bot-a", "Bot A", false);
+        setup_channel(&h, &["bot-a"]);
         let (tx_ui, mut rx_ui) = unbounded_channel();
         h.attach_socket("tom", false, tx_ui);
         let now_s = now();

@@ -491,9 +491,9 @@ export function applyWsEvent(
       break;
     }
     case "agent_usage": {
-      const usage = ev as AgentUsageEvent;
-      qc.setQueryData<AgentUsageResponse>(keys.agentUsage(usage.agent_id), (old) => ({
-        ...old, usage: usage.usage, refreshing: false, stale: usage.stale ?? false,
+      const { agent_id, type: _type, ...panel } = ev as AgentUsageEvent;
+      qc.setQueryData<AgentUsageResponse>(keys.agentUsage(agent_id), (old) => ({
+        ...old, ...panel, refreshing: false, stale: panel.stale ?? false,
       }));
       break;
     }

@@ -174,11 +174,17 @@ CREATE TABLE IF NOT EXISTS agent_dm_policies (
 -- separate from the agent registry: it is optional, time-sensitive metadata
 -- and may outlive a bridge connection so offline profiles can show it as stale.
 CREATE TABLE IF NOT EXISTS agent_usage (
-    agent_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    account TEXT NOT NULL,
     provider TEXT NOT NULL,
     snapshot TEXT NOT NULL,
     captured_at REAL NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (agent_id, account)
+);
+CREATE TABLE IF NOT EXISTS agent_usage_routing (
+    agent_id TEXT PRIMARY KEY,
+    routing TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agent_dm_grants (
     agent_id TEXT NOT NULL,
@@ -366,6 +372,20 @@ fn migrate(conn: &Connection) {
             .any(|c| c == column);
         found
     };
+    if !has_column("agent_usage", "account") {
+        // Legacy rows can contain a formatted fallback label. The bridges
+        // republish usage; skip assigning those rows an account identity.
+        conn.execute_batch(
+            "BEGIN;
+             DROP TABLE agent_usage;
+             CREATE TABLE agent_usage (
+                 agent_id TEXT NOT NULL, account TEXT NOT NULL, provider TEXT NOT NULL,
+                 snapshot TEXT NOT NULL, captured_at REAL NOT NULL, updated_at REAL NOT NULL,
+                 PRIMARY KEY (agent_id, account)
+             );
+             COMMIT;",
+        ).unwrap();
+    }
     for table in ["groups", "channels"] {
         if !has_column(table, "position") {
             conn.execute(
@@ -4469,37 +4489,76 @@ impl Store {
     pub fn remove_agent(&self, id: &str) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM agent_usage WHERE agent_id = ?1", params![id]).unwrap();
+        conn.execute("DELETE FROM agent_usage_routing WHERE agent_id = ?1", params![id]).unwrap();
         conn.execute("DELETE FROM agent_dm_grants WHERE agent_id = ?1", params![id]).unwrap();
         conn.execute("DELETE FROM agent_dm_policies WHERE agent_id = ?1", params![id]).unwrap();
         conn.execute("DELETE FROM agents WHERE id = ?1", params![id]).unwrap() > 0
     }
 
+    pub fn agent_usage_routing(&self, agent_id: &str) -> Option<Value> {
+        let conn = self.conn.lock().unwrap();
+        let routing: String = conn.query_row(
+            "SELECT routing FROM agent_usage_routing WHERE agent_id = ?1",
+            [agent_id], |row| row.get(0),
+        ).ok()?;
+        serde_json::from_str(&routing).ok()
+    }
+
+    pub fn set_agent_usage_routing(&self, agent_id: &str, routing: &Value) -> bool {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO agent_usage_routing (agent_id, routing) VALUES (?1, ?2)
+             ON CONFLICT(agent_id) DO UPDATE SET routing = excluded.routing
+             WHERE routing != excluded.routing",
+            params![agent_id, routing.to_string()],
+        ).unwrap() > 0
+    }
+
     pub fn set_agent_usage(&self, agent_id: &str, provider: &str, snapshot: &Value, captured_at: f64) {
+        let account = snapshot["account"].as_str().unwrap_or("default");
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO agent_usage (agent_id, provider, snapshot, captured_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(agent_id) DO UPDATE SET \
-             provider = excluded.provider, snapshot = excluded.snapshot, \
+            "INSERT INTO agent_usage (agent_id, account, provider, snapshot, captured_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(agent_id, account) DO UPDATE SET
+             provider = excluded.provider, snapshot = excluded.snapshot,
              captured_at = excluded.captured_at, updated_at = excluded.updated_at",
-            params![agent_id, provider, snapshot.to_string(), captured_at, now()],
+            params![agent_id, account, provider, snapshot.to_string(), captured_at, now()],
         ).unwrap();
     }
 
     pub fn agent_usage(&self, agent_id: &str) -> Option<Value> {
+        self.agent_usage_snapshots(agent_id, None).into_iter().next()
+    }
+
+    pub fn agent_usage_snapshots(&self, agent_id: &str, account: Option<&str>) -> Vec<Value> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            "SELECT provider, snapshot, captured_at, updated_at FROM agent_usage WHERE agent_id = ?1",
-            params![agent_id],
-            |r| {
-                let snapshot: String = r.get(1)?;
-                let mut value: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
-                if !value.is_object() { value = json!({}); }
-                value["provider"] = json!(r.get::<_, String>(0)?);
-                value["captured_at"] = json!(r.get::<_, f64>(2)?);
-                value["updated_at"] = json!(r.get::<_, f64>(3)?);
-                Ok(value)
-            },
-        ).ok()
+        let mut stmt = conn.prepare(
+            "SELECT provider, snapshot, captured_at, updated_at, account FROM agent_usage
+             WHERE agent_id = ?1 AND (?2 IS NULL OR account = ?2) ORDER BY updated_at DESC",
+        ).unwrap();
+        stmt.query_map(params![agent_id, account], |r| {
+            let snapshot: String = r.get(1)?;
+            let mut value: Value = serde_json::from_str(&snapshot).unwrap_or(Value::Null);
+            if !value.is_object() { value = json!({}); }
+            value["provider"] = json!(r.get::<_, String>(0)?);
+            value["captured_at"] = json!(r.get::<_, f64>(2)?);
+            value["updated_at"] = json!(r.get::<_, f64>(3)?);
+            value["account"] = json!(r.get::<_, String>(4)?);
+            Ok(value)
+        }).unwrap().filter_map(Result::ok).collect()
+    }
+
+    /// Access through a DM grant or a channel where the agent is a member.
+    pub fn user_can_see_agent_usage(&self, username: &str, privileged: bool, agent_id: &str) -> bool {
+        privileged || self.user_can_start_agent_dm(username, agent_id)
+            || self.channels_for_agent(agent_id).iter().any(|(group, channel)| {
+                if channel.is_empty() {
+                    self.group_channels(group).iter().any(|room| {
+                        room["id"].as_str().is_some_and(|id| self.user_can_see_channel(username, id))
+                    })
+                } else {
+                    self.user_can_see_channel(username, channel)
+                }
+            })
     }
 
     // ------------------------------------------------------------- push tokens
@@ -6508,6 +6567,28 @@ mod tests {
         assert_eq!(agents[0]["avatar_v"], 1234);
         assert!(s.remove_agent("mimir"));
         assert!(s.known_agents().is_empty());
+    }
+
+    #[test]
+    fn agent_usage_migration_discards_ambiguous_rows_and_keeps_new_accounts() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE agent_usage (
+                agent_id TEXT PRIMARY KEY, provider TEXT NOT NULL, snapshot TEXT NOT NULL,
+                captured_at REAL NOT NULL, updated_at REAL NOT NULL
+             );
+             INSERT INTO agent_usage VALUES ('bot', 'claude', '{}', 1, 1);",
+        ).unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        migrate(&conn);
+        let count: i64 = conn.query_row("SELECT count(*) FROM agent_usage", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+        for account in ["work", "personal"] {
+            conn.execute("INSERT INTO agent_usage VALUES ('bot', ?1, 'claude', '{}', 1, 1)", [account]).unwrap();
+        }
+        migrate(&conn);
+        let count: i64 = conn.query_row("SELECT count(*) FROM agent_usage", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
     }
 
     #[test]
