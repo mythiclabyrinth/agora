@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { keys } from "./keys";
 import { memberRemovalPath, resolveMemberGroupId } from "./memberPaths";
 import { useApi } from "./context";
+import { ApiError } from "./client";
 import { useLive } from "../state/live";
 import { useMessageDrafts, type DraftRow } from "../state/drafts";
 import {
@@ -32,6 +33,7 @@ import type {
   ApprovalInboxPage,
   ApprovalResolveResult,
   PendingApproval,
+  AgentUsageContext,
   AgentUsageResponse,
   AgentDmList,
   AgentDmPolicy,
@@ -1343,11 +1345,27 @@ export function useAgents(staleTime?: number) {
   });
 }
 
-export function useAgentUsage(agentId: string) {
+export function useAgentUsage(agentId: string, context?: AgentUsageContext) {
   const api = useApi();
   return useQuery({
+    // The result includes every visible route, so all contexts share the
+    // same cache and can receive the same scoped WebSocket event.
     queryKey: keys.agentUsage(agentId),
-    queryFn: () => api.get<AgentUsageResponse>(`/api/agents/${encodeURIComponent(agentId)}/usage`),
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (context) {
+        params.set("channel_id", context.channelId);
+        if (context.threadId !== null) params.set("thread_id", String(context.threadId));
+      }
+      const scope = params.toString();
+      const query = scope ? `?${scope}` : "";
+      try {
+        return await api.get<AgentUsageResponse>(`/api/agents/${encodeURIComponent(agentId)}/usage${query}`);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 404) return null;
+        throw error;
+      }
+    },
     enabled: !!agentId,
     staleTime: 5 * 60 * 1000,
   });

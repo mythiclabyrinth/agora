@@ -421,7 +421,7 @@ export default function ThreadScreen() {
         onClose={() => setReactFor(null)}
       />
       {profileFor ? (
-        <ProfileSheet message={profileFor} onClose={() => setProfileFor(null)} />
+        <ProfileSheet message={profileFor} usageContext={{ channelId, threadId: rootId }} onClose={() => setProfileFor(null)} />
       ) : null}
     </>
   );

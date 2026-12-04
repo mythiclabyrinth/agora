@@ -4,6 +4,9 @@
 
 import { useEffect, useState } from "react";
 import {
+  selectUsageAccount,
+  usageReadingNote,
+  type AgentUsageContext,
   useAgents,
   useAgentUsage,
   useInstanceAi,
@@ -41,7 +44,7 @@ function useBoundedRefreshing(refreshing: boolean, updatedAt: number): boolean {
 }
 
 export function AgentProfileCard() {
-  const { openId, close } = useAgentProfile();
+  const { openId, context, close } = useAgentProfile();
   const agents = useAgents().data || [];
   const me = useMe();
   const dialogRef = useDialogFocus(!!openId && agents.some(agent => agent.id === openId), close);
@@ -76,7 +79,8 @@ export function AgentProfileCard() {
           {a.source && (
             <div className="ago-profile-row"><span className="k">Connection</span><span className="v">{a.source}</span></div>
           )}
-          <AgentUsageRows agentId={a.id} live={a.live} />
+          <AgentUsageRows key={JSON.stringify([a.id, context?.channelId, context?.threadId])}
+            agentId={a.id} live={a.live} context={context} />
           <AgentVoiceRows agentId={a.id} admin={admin} />
         </div>
       </div>
@@ -84,26 +88,39 @@ export function AgentProfileCard() {
   );
 }
 
-function AgentUsageRows({ agentId, live }: { agentId: string; live: boolean }) {
-  const query = useAgentUsage(agentId);
+function AgentUsageRows({ agentId, live, context }: {
+  agentId: string;
+  live: boolean;
+  context?: AgentUsageContext;
+}) {
+  const query = useAgentUsage(agentId, context);
   const response = query.data;
-  const usage = response?.usage;
+  const [choice, setChoice] = useState<string>();
   const refreshing = useBoundedRefreshing(!!response?.refreshing, query.dataUpdatedAt);
-  if (query.isLoading) {
-    return null;
-  }
-  if (!usage || usage.windows.length === 0) {
-    return null;
-  }
-  const age = Math.max(0, Date.now() / 1000 - usage.captured_at);
-  const freshness = age < 60 ? "Updated just now" : `Updated ${relTime(usage.captured_at)}`;
+  const view = selectUsageAccount(response, context, choice);
+  if (!response || !view) return null;
+  const { selected, badges } = view;
+  const { account, usage, stale } = selected;
+  const freshness = refreshing ? "Updating…" : usage ? `Updated ${relTime(usage.captured_at)}` : "";
+  const note = usageReadingNote(usage?.provider, stale, !!usage?.windows.length);
+
   return (
     <div className="ago-usage-section">
       <div className="ago-usage-head">
-        <strong>Usage{usage.plan ? ` · ${usage.plan}` : ""} · {usage.account || "default"}</strong>
-        <span>{refreshing ? "Updating…" : freshness}{!live ? " · agent offline" : response?.stale ? " · may be outdated" : ""}</span>
+        <strong>Usage{usage?.plan ? ` · ${usage.plan}` : ""} · {account}</strong>
+        <span>{[freshness, !live && "agent offline"].filter(Boolean).join(" · ")}</span>
       </div>
-      {usage.windows.map(window => (
+      {response.accounts.length > 1 && (
+        <select className="ago-profile-select ago-usage-account-select" aria-label="Usage account"
+          value={account} onChange={event => setChoice(event.target.value)}>
+          {response.accounts.map(entry => <option key={entry.account} value={entry.account}>{entry.account}</option>)}
+        </select>
+      )}
+      {badges.length > 0 && (
+        <div className="ago-usage-badges">{badges.map(badge => <span key={badge}>{badge}</span>)}</div>
+      )}
+      {note && <p className="ago-usage-note">{note}</p>}
+      {usage?.windows.map(window => (
         <div className="ago-usage-window" key={window.key}>
           <div><span>{window.label}</span><strong>{Math.round(window.used_percent)}% used</strong></div>
           <div className="ago-usage-track" role="progressbar" aria-label={window.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(window.used_percent)}>
@@ -112,8 +129,8 @@ function AgentUsageRows({ agentId, live }: { agentId: string; live: boolean }) {
           {window.resets_at && <small>Resets {new Date(window.resets_at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</small>}
         </div>
       ))}
-      {usage.credits?.unlimited ? <div className="ago-usage-credit">Credits: unlimited</div>
-        : usage.credits?.has_credits ? <div className="ago-usage-credit">Credit balance: {usage.credits.balance ?? "available"}</div> : null}
+      {usage?.credits?.unlimited ? <div className="ago-usage-credit">Credits: unlimited</div>
+        : usage?.credits?.has_credits ? <div className="ago-usage-credit">Credit balance: {usage.credits.balance ?? "available"}</div> : null}
     </div>
   );
 }

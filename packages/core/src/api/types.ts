@@ -696,21 +696,23 @@ export interface AgentUsageAccount {
   status: "usable" | "capped" | "limited" | "unavailable" | null;
 }
 
-export interface AgentUsageResponse {
-  usage: AgentUsage | null;
-  refreshing: boolean;
-  stale: boolean;
-  accounts?: AgentUsageAccount[];
-  default_account?: string | null;
-  default_reason?: "primary" | "fallback";
-  primary_account?: string | null;
-  thread_accounts?: Record<string, string>;
+export interface AgentUsageContext {
+  channelId: string;
+  threadId: number | null;
 }
 
-export interface AgentUsageEvent extends Partial<AgentUsageResponse> {
+export interface AgentUsageResponse {
+  refreshing: boolean;
+  accounts: AgentUsageAccount[];
+  default_account: string | null;
+  default_reason: "primary" | "fallback";
+  primary_account: string | null;
+  thread_accounts: Record<string, string>;
+}
+
+export interface AgentUsageEvent extends AgentUsageResponse {
   type: "agent_usage";
   agent_id: string;
-  usage: AgentUsage | null;
 }
 
 export interface ChannelAgent {

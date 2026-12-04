@@ -8,8 +8,8 @@ import React from "react";
 import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { CalendarDays, Cable, Copy, Mail, MessageSquare, Clock3, type LucideIcon } from "lucide-react-native";
-import { useAgents, useAgentUsage, useUsers } from "@agora/core";
-import type { Message } from "@agora/core";
+import { selectUsageAccount, usageReadingNote, useAgents, useAgentUsage, useUsers } from "@agora/core";
+import type { AgentUsageContext, Message } from "@agora/core";
 import { fmtTs } from "@agora/core";
 import { radii, space, typography, weight } from "../lib/theme";
 import { createThemedStyles, useAppTheme } from "../lib/useTheme";
@@ -61,12 +61,16 @@ function useBoundedRefreshing(refreshing: boolean, updatedAt: number): boolean {
   return refreshing && !expired && Date.now() - updatedAt < 30_000;
 }
 
-export function ProfileSheet({ message, onClose }: { message: Message; onClose: () => void }) {
+export function ProfileSheet({ message, onClose, usageContext }: {
+  message: Message;
+  onClose: () => void;
+  usageContext?: AgentUsageContext;
+}) {
   const styles = useStyles();
   const isAgent = message.author_type === "agent";
   const agents = useAgents();
   const users = useUsers(!isAgent);
-  const usageQuery = useAgentUsage(isAgent ? message.author_id : "");
+  const usageQuery = useAgentUsage(isAgent ? message.author_id : "", usageContext);
   const usageRefreshing = useBoundedRefreshing(!!usageQuery.data?.refreshing, usageQuery.dataUpdatedAt);
   const agent = isAgent
     ? ((agents.data ?? []).find((a) => a.id === message.author_id) ?? null)
@@ -106,7 +110,8 @@ export function ProfileSheet({ message, onClose }: { message: Message; onClose: 
                 {!agent.live ? <Row icon={Clock3} label="Last seen" value={fmtTs(agent.last_seen)} /> : null}
                 {agent.source ? <Row icon={Cable} label="Connection" value={agent.source} copy mono /> : null}
               </View>
-              <AgentUsageBlock data={usageQuery.data} live={agent.live} refreshing={usageRefreshing} />
+              <AgentUsageBlock key={JSON.stringify([message.author_id, usageContext?.channelId, usageContext?.threadId])}
+                data={usageQuery.data} live={agent.live} refreshing={usageRefreshing} context={usageContext} />
             </> : null}
             {user ? <View style={styles.rows}>
               {user.email ? <Row icon={Mail} label="Email" value={user.email} copy /> : null}
@@ -123,19 +128,52 @@ export function ProfileSheet({ message, onClose }: { message: Message; onClose: 
   );
 }
 
-function AgentUsageBlock({ data, live, refreshing }: { data: ReturnType<typeof useAgentUsage>["data"]; live: boolean; refreshing: boolean }) {
+function AgentUsageBlock({ data, live, refreshing, context }: {
+  data: ReturnType<typeof useAgentUsage>["data"];
+  live: boolean;
+  refreshing: boolean;
+  context?: AgentUsageContext;
+}) {
   const styles = useStyles();
-  const usage = data?.usage;
-  if (!usage || usage.windows.length === 0) return null;
-  const freshness = refreshing ? "Updating…" : usageAge(usage.captured_at);
+  const [choice, setChoice] = React.useState<string>();
+  const view = selectUsageAccount(data, context, choice);
+  if (!data || !view) return null;
+  const { selected, badges } = view;
+  const { account, usage, stale } = selected;
+  const freshness = refreshing ? "Updating…" : usage ? usageAge(usage.captured_at) : "";
+  const note = usageReadingNote(usage?.provider, stale, !!usage?.windows.length);
   return (
     <View style={styles.usageCard}>
-      <View style={styles.usageHeading}><Text style={styles.usageTitle}>USAGE{usage.plan ? ` · ${usage.plan.toUpperCase()}` : ""} · {usage.account || "default"}</Text><Text style={styles.usageNote}>{freshness}{!live ? " · agent offline" : data?.stale ? " · may be outdated" : ""}</Text></View>
-      {usage.windows.map(window => <View key={window.key} style={styles.usageWindow}>
+      <View style={styles.usageHeading}>
+        <Text style={styles.usageTitle}>USAGE{usage?.plan ? ` · ${usage.plan.toUpperCase()}` : ""} · {account}</Text>
+        <Text style={styles.usageNote}>{[freshness, !live && "agent offline"].filter(Boolean).join(" · ")}</Text>
+      </View>
+      {data.accounts.length > 1 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.usageOptions}>
+          {data.accounts.map(entry => (
+            <Pressable key={entry.account} accessibilityRole="button"
+              accessibilityLabel={`Usage account ${entry.account}`}
+              accessibilityState={{ selected: entry.account === account }}
+              onPress={() => setChoice(entry.account)}
+              style={[styles.usageOption, entry.account === account && styles.usageOptionSelected]}>
+              <Text style={styles.usageLabel} numberOfLines={1}>{entry.account}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+      {badges.length > 0 && (
+        <View style={styles.badges}>
+          {badges.map(badge => <View key={badge} style={styles.badge}><Text style={styles.badgeText}>{badge}</Text></View>)}
+        </View>
+      )}
+      {note ? <Text style={styles.usageNote}>{note}</Text> : null}
+      {usage?.windows.map(window => <View key={window.key} style={styles.usageWindow}>
         <View style={styles.usageHeading}><Text style={styles.usageLabel}>{window.label}</Text><Text style={styles.usagePercent}>{Math.round(window.used_percent)}% used</Text></View>
         <View style={styles.usageTrack}><View style={[styles.usageFill, { width: `${Math.max(0, Math.min(100, window.used_percent))}%` }]} /></View>
         {window.resets_at ? <Text style={styles.usageNote}>Resets {new Date(window.resets_at * 1000).toLocaleString()}</Text> : null}
       </View>)}
+      {usage?.credits?.unlimited ? <Text style={styles.usageNote}>Credits: unlimited</Text>
+        : usage?.credits?.has_credits ? <Text style={styles.usageNote}>Credit balance: {usage.credits.balance ?? "available"}</Text> : null}
     </View>
   );
 }
@@ -169,6 +207,10 @@ const useStyles = createThemedStyles(({ colors, surfaces }) => ({
   usageCard: { backgroundColor: colors.panel, borderWidth: 1, borderColor: colors.border, borderRadius: radii.lg, padding: space.lg, gap: space.md },
   usageHeading: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", alignItems: "baseline", gap: space.sm },
   usageTitle: { color: colors.text, ...typography.caption, fontWeight: weight.bold },
+  usageOptions: { gap: space.sm },
+  usageOption: { minHeight: 44, maxWidth: 220, justifyContent: "center", borderWidth: 1, borderColor: colors.border,
+    borderRadius: radii.pill, paddingHorizontal: space.md },
+  usageOptionSelected: { backgroundColor: colors.accentSoft, borderColor: colors.a1 },
   usageWindow: { gap: space.sm }, usageLabel: { color: colors.text, ...typography.bodySm },
   usagePercent: { color: colors.accentText, ...typography.caption, fontWeight: weight.semibold },
   usageTrack: { height: 6, borderRadius: 3, overflow: "hidden", backgroundColor: colors.panelStrong },

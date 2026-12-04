@@ -4650,16 +4650,14 @@ async fn agent_usage(
     }
     let mut panel = state.hub.agent_usage_panel(&agent_id, &user.username, user.instance_admin);
     let now = crate::store::now();
-    // A configured account may never produce a reading. Refresh if the
-    // panel has nothing to show, or if an actual reading needs updating.
-    let needs_refresh = |usage: &Value| {
-        usage["captured_at"].as_f64().is_none_or(|at| now - at >= 300.0)
-    };
-    let stale_or_missing = needs_refresh(&panel["usage"])
-        || panel["accounts"].as_array().is_some_and(|accounts| accounts.iter().any(|entry| {
-            !entry["usage"].is_null()
-                && (entry["stale"] == true || needs_refresh(&entry["usage"]))
-        }));
+    // A configured account may never produce a reading. Refresh if there
+    // are no readings yet, or if a real reading needs updating.
+    let mut readings = panel["accounts"].as_array().into_iter().flatten()
+        .filter(|entry| !entry["usage"].is_null()).peekable();
+    let stale_or_missing = readings.peek().is_none() || readings.any(|entry| {
+        entry["stale"] == true || entry["usage"]["captured_at"].as_f64()
+            .is_none_or(|at| now - at >= 300.0)
+    });
     panel["refreshing"] = json!(stale_or_missing && state.hub.request_agent_usage_refresh(&agent_id));
     Ok(Json(panel))
 }
@@ -7762,10 +7760,10 @@ mod tests {
         let response = agent_usage(
             State(state), Path("claude".into()), Query(HashMap::new()), headers,
         ).await.unwrap().0;
-        assert_eq!(response["usage"]["windows"][0]["used_percent"], 25);
-        assert_eq!(response["stale"], true);
+        assert_eq!(response["accounts"][0]["usage"]["windows"][0]["used_percent"], 25);
+        assert_eq!(response["accounts"][0]["stale"], true);
         assert_eq!(response["default_account"], "default");
-        assert_eq!(response["accounts"][0]["usage"], response["usage"]);
+        assert!(response.get("usage").is_none());
     }
 
     #[tokio::test]
@@ -7790,7 +7788,7 @@ mod tests {
             let panel = agent_usage(
                 State(state.clone()), Path("codex".into()), Query(HashMap::new()), headers.clone(),
             ).await.unwrap().0;
-            assert_eq!(panel["usage"]["account"], "work");
+            assert_eq!(panel["accounts"][0]["usage"]["account"], "work");
             assert_eq!(panel["accounts"][1]["usage"], Value::Null);
             assert_eq!(panel["refreshing"], false);
             assert!(rx.try_recv().is_err());
