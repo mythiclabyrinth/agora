@@ -696,10 +696,14 @@ export interface AgentUsageAccount {
   status: "usable" | "capped" | "limited" | "unavailable" | null;
 }
 
+export interface AgentUsageContext {
+  channelId: string;
+  threadId: number | null;
+}
+
 export interface AgentUsageResponse {
-  usage: AgentUsage | null;
   refreshing: boolean;
-  stale: boolean;
+  // Older hubs omit the per-account fields.
   accounts?: AgentUsageAccount[];
   default_account?: string | null;
   default_reason?: "primary" | "fallback";
@@ -707,10 +711,9 @@ export interface AgentUsageResponse {
   thread_accounts?: Record<string, string>;
 }
 
-export interface AgentUsageEvent extends Partial<AgentUsageResponse> {
+export interface AgentUsageEvent extends AgentUsageResponse {
   type: "agent_usage";
   agent_id: string;
-  usage: AgentUsage | null;
 }
 
 export interface ChannelAgent {

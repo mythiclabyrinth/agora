@@ -210,36 +210,23 @@ describe("applyMessageUpdate", () => {
 });
 
 describe("agent usage events", () => {
-  it("preserves server-computed staleness on a provider update", () => {
-    const qc = new QueryClient();
-    qc.setQueryData<AgentUsageResponse>(keys.agentUsage("claude"), {
-      usage: null, refreshing: true, stale: true,
-    });
-    applyWsEvent(qc, {
-      type: "agent_usage", agent_id: "claude",
-      usage: { agent_id: "claude", provider: "claude", availability: "available", captured_at: 10,
-        windows: [{ key: "five_hour", label: "Current session", used_percent: 34, window_minutes: 300, resets_at: 20 }] },
-      stale: true,
-    }, { username: "me" });
-    const next = qc.getQueryData<AgentUsageResponse>(keys.agentUsage("claude"))!;
-    expect(next.usage?.windows[0].used_percent).toBe(34);
-    expect(next.refreshing).toBe(false);
-    expect(next.stale).toBe(true);
-  });
-
-  it("updates the default and replaces thread routing without reopening the panel", () => {
+  it("updates account staleness and replaces thread routing without reopening the panel", () => {
     const qc = new QueryClient();
     const room = keys.agentUsage("claude");
     qc.setQueryData<AgentUsageResponse>(room, {
-      usage: null, refreshing: true, stale: false, default_account: "work",
+      accounts: [], refreshing: true, primary_account: "work",
+      default_account: "work", default_reason: "primary",
       thread_accounts: { "room:42": "work" },
     });
-    const accounts: NonNullable<AgentUsageResponse["accounts"]> = [
-      { account: "work", status: "capped", usage: null, stale: false },
-      { account: "personal", status: "usable", usage: null, stale: false },
+    const accounts: AgentUsageResponse["accounts"] = [
+      { account: "work", status: "capped", usage: null, stale: true },
+      { account: "personal", status: "usable", usage: {
+        agent_id: "claude", provider: "claude", availability: "available", captured_at: 10,
+        windows: [{ key: "five_hour", label: "Current session", used_percent: 34, window_minutes: 300, resets_at: 20 }],
+      }, stale: false },
     ];
     applyWsEvent(qc, {
-      type: "agent_usage", agent_id: "claude", usage: null, accounts,
+      type: "agent_usage", agent_id: "claude", accounts, refreshing: false,
       primary_account: "work", default_account: "personal", default_reason: "fallback",
       thread_accounts: {},
     }, { username: "me" });
@@ -247,21 +234,22 @@ describe("agent usage events", () => {
       accounts, default_account: "personal", default_reason: "fallback",
       thread_accounts: {}, refreshing: false,
     });
+    expect(qc.getQueryData<AgentUsageResponse>(room)?.accounts?.[1]?.usage?.windows[0].used_percent).toBe(34);
   });
-
-  it("defaults missing stale to false for older hubs", () => {
+  it("preserves the panel when an older hub sends usage without an accounts array", () => {
     const qc = new QueryClient();
-    qc.setQueryData<AgentUsageResponse>(keys.agentUsage("claude"), {
-      usage: null, refreshing: true, stale: true,
-    });
+    const key = keys.agentUsage("claude");
+    const panel: AgentUsageResponse = {
+      accounts: [{ account: "work", status: "usable", usage: null, stale: false }],
+      default_account: "work",
+      thread_accounts: { "room:42": "work" },
+      refreshing: false,
+    };
+    qc.setQueryData(key, panel);
     applyWsEvent(qc, {
-      type: "agent_usage", agent_id: "claude",
-      usage: { agent_id: "claude", provider: "claude", availability: "available", captured_at: 10,
-        windows: [{ key: "five_hour", label: "Current session", used_percent: 12, window_minutes: 300, resets_at: 20 }] },
+      type: "agent_usage", agent_id: "claude", refreshing: false,
     }, { username: "me" });
-    const next = qc.getQueryData<AgentUsageResponse>(keys.agentUsage("claude"))!;
-    expect(next.refreshing).toBe(false);
-    expect(next.stale).toBe(false);
+    expect(qc.getQueryData(key)).toBe(panel);
   });
 });
 

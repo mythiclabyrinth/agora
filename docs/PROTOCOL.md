@@ -723,8 +723,8 @@ credits value clears only when that update is accepted.
 The usage API and `agent_usage` event include the account inventory, each
 account's snapshot and staleness, the default and primary accounts, and thread
 overrides. The hub persists the latest routing, with up to 32 accounts and
-1,000 thread overrides. The existing `usage` field shows the default account
-when available, then the primary or the newest configured reading.
+1,000 thread overrides. Clients read `accounts[].usage` for the account
+selected by the viewer or by routing.
 Root chat keys use the channel ID, and thread keys use `channelId:threadId`.
 A configured account without a reading has `usage: null`. The API and events
 require access to the agent, and thread overrides are scoped to channels the

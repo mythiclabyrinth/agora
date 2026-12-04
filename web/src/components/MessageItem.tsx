@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useId, useRef, useState } from "react";
 import { create } from "zustand";
 import {
   fmtLastReply, fmtLastReplyFull, fmtTs, tldrOf, useAgents, useDeleteMessage, useEditMessage, useMe, usePinMessage, usePins,
-  FEATURES, scheduledLabel, scheduledTitle, useStarMessage, useStars, useTldrView, validLastReplyTs, type LinkPreview, type Message,
+  FEATURES, scheduledLabel, scheduledTitle, useStarMessage, useStars, useTldrView, validLastReplyTs, type AgentUsageContext, type LinkPreview, type Message,
 } from "@agora/core";
 import { watchAnchoredOverlay } from "../lib/anchoredOverlay";
 import { Icon } from "../lib/icons";
@@ -51,24 +51,25 @@ function visibleText(m: Message): string {
   return m.text;
 }
 
-function AgentAvatar({ agentId }: { agentId: string }) {
+function AgentAvatar({ agentId, context }: { agentId: string; context: AgentUsageContext }) {
   const agents = useAgents().data || [];
   const meta = agents.find(a => a.id === agentId);
   const title = `View ${meta?.name || agentId}'s profile`;
-  const onClick = () => useAgentProfile.getState().show(agentId);
+  const onClick = () => useAgentProfile.getState().show(agentId, context);
   return <SharedAgentAvatar agentId={agentId} className="clickable" title={title} onClick={onClick} />;
 }
 
 /* Agent profile card state (overlay mounts app-level, Phase 5). */
 interface AgentProfileState {
   openId: string | null;
-  show: (id: string) => void;
+  context?: AgentUsageContext;
+  show: (id: string, context?: AgentUsageContext) => void;
   close: () => void;
 }
 export const useAgentProfile = create<AgentProfileState>((set) => ({
   openId: null,
-  show: (id) => set({ openId: id }),
-  close: () => set({ openId: null }),
+  show: (id, context) => set({ openId: id, context }),
+  close: () => set({ openId: null, context: undefined }),
 }));
 
 function SourceChips({ message }: { message: Message }) {
@@ -310,7 +311,7 @@ export function MessageItem({ message: m, inThread, isAdmin, mentions, onOpenThr
   );
 
   return <><div className={`ago-msg-row ${mine ? "is-mine" : "is-peer"} ${grouped && !pinned && !starred && !onTldr && !m.meta?.edited_at && !m.meta?.scheduled ? "grouped" : ""}`}>
-    {m.author_type === "agent" ? <AgentAvatar agentId={m.author_id} /> : (
+    {m.author_type === "agent" ? <AgentAvatar agentId={m.author_id} context={{ channelId: m.channel_id, threadId: inThread ? m.thread_id ?? m.id : null }} /> : (
       <span className={`ago-av ago-person-avatar ${mine ? "mine" : ""}`} aria-hidden="true">
         {(m.author_name || m.author_id).slice(0, 2).toUpperCase()}
       </span>

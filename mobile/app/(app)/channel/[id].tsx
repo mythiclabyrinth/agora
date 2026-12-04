@@ -462,7 +462,7 @@ export default function ChannelScreen() {
         onClose={() => setReactFor(null)}
       />
       {profileFor ? (
-        <ProfileSheet message={profileFor} onClose={() => setProfileFor(null)} />
+        <ProfileSheet message={profileFor} usageContext={{ channelId, threadId: null }} onClose={() => setProfileFor(null)} />
       ) : null}
       {sheet === "pins" ? (
         <ListSheet<PinnedMessage>

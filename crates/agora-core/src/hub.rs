@@ -568,8 +568,8 @@ fn usage_account_name(value: &Value) -> Option<&str> {
     value.as_str().filter(|name| !name.is_empty() && name.chars().take(257).count() <= 256)
 }
 
-// The old panel can display only one snapshot. Keep sourced primary usage
-// visible when the selected fallback has no reading yet.
+// An agent-to-agent usage request returns one sourced snapshot. Prefer the
+// primary reading when the selected account has no reading yet.
 fn preferred_usage<'a>(snapshots: &'a [Value], routing: Option<&Value>) -> Option<&'a Value> {
     let Some(routing) = routing else { return snapshots.first() };
     ["default_account", "primary_account"].iter()
@@ -1010,13 +1010,9 @@ impl Hub {
             json!({"account": entry["account"], "status": entry["status"],
                    "usage": usage, "stale": stale})
         }).collect();
-        let selected = preferred_usage(&snapshots, routing.as_ref())
-            .cloned().map(|usage| usage_without_expired_limit(usage, now));
-        let stale = selected.as_ref().is_some_and(|usage| agent_usage_is_stale(usage, now));
         json!({
             "accounts": entries, "default_account": default, "default_reason": reason,
             "primary_account": primary, "thread_accounts": thread_accounts,
-            "usage": selected, "stale": stale,
             "refreshing": false
         })
     }
@@ -5599,7 +5595,7 @@ mod tests {
         assert_eq!(stored["windows"][0]["used_percent"], 100.0);
         let event = rx_ui.try_recv().unwrap();
         assert_eq!(event["type"], "agent_usage");
-        assert_eq!(event["stale"], false);
+        assert_eq!(event["accounts"][0]["stale"], false);
         assert!(rx_other.try_recv().is_err());
     }
 
@@ -5630,7 +5626,7 @@ mod tests {
         }
         let panel = h.agent_usage_panel("bot", "viewer", true);
         assert_eq!(panel["default_account"], long_name);
-        assert_eq!(panel["usage"]["windows"][0]["used_percent"], 15.0);
+        assert_eq!(panel["accounts"][1]["usage"]["windows"][0]["used_percent"], 15.0);
         assert_eq!(panel["accounts"][0]["usage"]["windows"][0]["used_percent"], 95.0);
         assert_eq!(panel["accounts"][0]["stale"], true);
         assert_eq!(panel["accounts"][1]["stale"], false);
@@ -5658,7 +5654,7 @@ mod tests {
         let h = Hub::new(Arc::new(Store::open(&database).unwrap()));
         let panel = h.agent_usage_panel("bot", "viewer", true);
         assert_eq!(panel["default_account"], "personal");
-        assert_eq!(panel["usage"]["account"], "work");
+        assert_eq!(panel["accounts"][0]["usage"]["account"], "work");
         assert_eq!(panel["accounts"].as_array().unwrap().len(), 2);
         assert_eq!(panel["accounts"][1]["usage"], Value::Null);
         assert_eq!(h.current_agent_usage("bot").unwrap()["account"], "work");
@@ -6136,7 +6132,7 @@ mod tests {
             "captured_at": now() - 901.0,
             "windows": [{"key": "weekly", "used_percent": 25}]
         }));
-        assert_eq!(rx_ui.try_recv().unwrap()["stale"], true);
+        assert_eq!(rx_ui.try_recv().unwrap()["accounts"][0]["stale"], true);
     }
 
     #[test]
@@ -6155,7 +6151,7 @@ mod tests {
                 "used_percent": 40, "resets_at": (now_s as i64) - 1
             }]
         }));
-        assert_eq!(rx_ui.try_recv().unwrap()["stale"], true);
+        assert_eq!(rx_ui.try_recv().unwrap()["accounts"][0]["stale"], true);
         assert!(agent_usage_is_stale(
             &h.store.agent_usage("bot-a").unwrap(),
             now_s,

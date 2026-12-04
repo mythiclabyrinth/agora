@@ -2566,14 +2566,18 @@ button.ago-sched-thread:hover { color: var(--a1); }
 .ago-profile-select {
   width: 100%; max-width: 220px;
   border: 1px solid var(--border); border-radius: 8px;
-  padding: 6px 8px; background: var(--bg); color: var(--text); font: inherit;
+  padding: 6px 28px 6px 8px; background-color: var(--bg); color: var(--text); font: inherit;
 }
 .ago-profile-row .ago-live-dot {
   display: inline-block; vertical-align: baseline; background: var(--green); margin-right: 2px;
 }
 .ago-usage-section { margin: 3px 0; padding: 12px; display: grid; gap: 12px; border: 1px solid var(--border); border-radius: 10px; background: rgba(var(--ink-rgb),.025); }
 .ago-usage-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-.ago-usage-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.ago-usage-head strong { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; overflow-wrap: anywhere; }
+.ago-usage-account-select { width: 100%; max-width: 100%; }
+.ago-usage-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.ago-usage-badges span { font-size: 11px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; }
+.ago-usage-note { margin: 0; color: var(--dim); font-size: 11px; }
 .ago-usage-head span, .ago-usage-window small, .ago-usage-credit { color: var(--dim); font-size: 11px; }
 .ago-usage-window { display: grid; gap: 5px; }
 .ago-usage-window > div:first-child { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
