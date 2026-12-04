@@ -344,11 +344,11 @@ Without `CLAUDE_ACCOUNTS`, behavior stays single-account at
 
 ### Fallback
 
-With bridge-wide fallback enabled, the usage panel follows the account selected
-for unpinned threads using the bridge defaults. Its label explains the move.
-Thread pins and thread-level fallback overrides do not choose the panel account.
-If the selected account has no usage data yet, the panel keeps the last known
-numbers labelled with their source account while it refreshes.
+The bridge publishes usage separately for every configured account. With
+bridge-wide fallback enabled, the usage panel defaults to the account selected
+for unpinned threads. Thread-level pins and fallback overrides affect the
+thread's account without changing the bridge-wide default. Claude refreshes
+usage through its zero-turn `/usage` command.
 
 Enable the bridge default with `CLAUDE_FALLBACK=1`. The selected
 account is tried first, then the remaining configured accounts in order.

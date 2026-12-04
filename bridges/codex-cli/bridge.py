@@ -138,26 +138,61 @@ class RunStopped(Exception):
     """The active CLI child was cancelled by /stop."""
 
 
-def read_codex_usage(thread_id: str | None = None, sessions_dir: Path | None = None) -> dict | None:
+def _usage_copy_boundary(path: Path) -> Path:
+    return path.with_name(f".{path.name}.agora-usage-start")
+
+
+def read_codex_usage(thread_id: str | None = None, sessions_dir: Path | None = None, *,
+                     other_sessions: tuple[Path, ...] = (), account: str | None = None,
+                     owners: dict[str, str | None] | None = None, allow_shared: bool = False,
+                     run_started_at: float | None = None) -> dict | None:
     """Read the newest provider quota snapshot Codex persisted locally.
 
     `sessions_dir` selects the account's `$CODEX_HOME/sessions`; omitting it
     falls back to the default home, which is what a single-account bridge uses.
     """
-    root = sessions_dir or CODEX_SESSIONS
     pattern = f"rollout-*-{thread_id}.jsonl" if thread_id else "rollout-*.jsonl"
     try:
+        root = (sessions_dir or CODEX_SESSIONS).resolve()
+        other_roots = tuple(path.resolve() for path in other_sessions)
+        shared = root in other_roots
+        if shared and not allow_shared:
+            return None
+        other_roots = tuple(peer for peer in other_roots if peer != root)
         paths = sorted(root.rglob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
-    for path in paths[:20]:
+    inspected = 0
+    for path in paths:
         try:
+            if not path.resolve().is_relative_to(root):
+                continue
+            owner = next((owner for session, owner in (owners or {}).items()
+                          if path.name.endswith(f"-{session}.jsonl")), None)
+            if shared and (run_started_at is None or thread_id is None) and owner is not None and owner != account:
+                continue
+            boundary = _usage_copy_boundary(path)
             with path.open("rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                fh.seek(max(0, size - TAIL_BYTES))
+                stat = os.fstat(fh.fileno())
+                start = 0
+                if boundary.exists():
+                    inode, start = map(int, boundary.read_text().split())
+                    if inode != stat.st_ino or not 0 <= start <= stat.st_size:
+                        continue
+                else:
+                    relative = path.relative_to(root)
+                    if (owner is None or owner != account) and any(
+                        (peer / relative).is_file() and not _usage_copy_boundary(peer / relative).exists()
+                        for peer in other_roots
+                    ):
+                        # A copy made before boundary tracking has no provenance.
+                        continue
+                if start == stat.st_size:
+                    continue
+                inspected += 1
+                fh.seek(max(start, stat.st_size - TAIL_BYTES))
                 lines = fh.read().decode("utf-8", errors="replace").splitlines()
-        except OSError:
+        except (OSError, RuntimeError, ValueError):
             continue
         for line in reversed(lines):
             try:
@@ -187,17 +222,24 @@ def read_codex_usage(thread_id: str | None = None, sessions_dir: Path | None = N
                 })
             if not windows:
                 continue
-            captured_at = path.stat().st_mtime
+            captured_at = None
             timestamp = rec.get("timestamp")
             if isinstance(timestamp, str):
                 try:
                     captured_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
                 except ValueError:
                     pass
+            if (shared or thread_id is None) and run_started_at is not None and (
+                captured_at is None or captured_at < run_started_at
+            ):
+                continue
             return {
-                "provider": "codex", "availability": "available", "captured_at": captured_at,
+                "provider": "codex", "availability": "available",
+                "captured_at": captured_at if captured_at is not None else stat.st_mtime,
                 "windows": windows, "plan": limits.get("plan_type"), "credits": limits.get("credits"),
             }
+        if inspected >= 20:
+            break
     return None
 
 # TL;DR support. When enabled for a run we ask Codex to end a long reply with a
@@ -1166,6 +1208,12 @@ def _carry_file(source: Path, target: Path) -> None:
         elif target.exists():
             backup = target.with_name(f"{target.name}.bak-{time.time_ns()}")
             _clone_session_file(target, backup)
+        stat = pending.stat()
+        boundary = Path(stage) / "usage-boundary"
+        boundary.write_text(f"{stat.st_ino} {stat.st_size}\n")
+        # Publish the boundary first. Readers ignore an inode mismatch during
+        # the swap rather than attributing the imported bytes to this account.
+        os.replace(boundary, _usage_copy_boundary(target))
         os.replace(pending, target)
         if not prefix:
             backup_prefix = f"{target.name}.bak-"
@@ -1684,6 +1732,7 @@ class Bridge:
             os.replace(temporary, state_file)
         finally:
             Path(temporary).unlink(missing_ok=True)
+        self._update_usage_panel()
 
     # ---------------------------------------------------------- accounts
 
@@ -1739,120 +1788,74 @@ class Bridge:
     def send(self, frame: dict) -> None:
         self.outbox.put_nowait(frame)
 
-    def _usage_panel_account(self) -> tuple[str, str] | None:
-        if len(getattr(self, "accounts", {})) < 2 or not self._turn_fallback_order({}):
-            return None
-        account, states = self._select_run_account(None, {}, {})
-        if account is None or account == self.account:
-            return self.account, self.account
-        state, _ = states.get(self.account, ("", None))
-        reason = {"soft_capped": "capped", "hard_limited": "limited",
-                  "provisional_limit": "limited", "cooldown": "unavailable"}.get(state, "unavailable")
-        mode = "fallback" if self.session_carry_enabled else "new chats"
-        return account, f"{account[:24]} ({mode}: {self.account[:14]} {reason})"[:64]
+    def _usage_routing(self) -> dict:
+        default, _ = self._select_run_account(None, {}, {})
+        default = default or self.account
+        caps = self._fallback_caps()
+        now = time.time()
+        states = {"soft_capped": "capped", "hard_limited": "limited",
+                  "provisional_limit": "limited", "cooldown": "unavailable"}
+        accounts = []
+        for name in self.accounts:
+            state, _ = self._classify_account(
+                self.fallback_usage.get(name, {}), caps.get(name, {}), now=now,
+                cooling_down=self.fallback_retry_after.get(name, 0) > time.monotonic(),
+                bridge_limit=self.fallback_limits.get(name, (0, False)),
+            )
+            accounts.append({"account": name, "status": states.get(state, "usable")})
+        threads = {}
+        for key, binding in self.bindings.items():
+            if not isinstance(binding, dict):
+                continue
+            selected, _ = self._select_run_account(key, binding, {})
+            selected = selected or self.binding_account(binding)
+            if isinstance(selected, str) and selected in self.accounts and selected != default:
+                threads[key] = selected
+        return {"type": "usage_routing", "agent_id": self.agent_id, "accounts": accounts,
+                "primary_account": self.account, "default_account": default,
+                "default_reason": "primary" if default == self.account else "fallback",
+                "thread_accounts": threads}
 
-    def _update_usage_panel(self, *, force: bool = False,
-                            primary_snapshot: dict | None = None,
-                            allow_primary: bool = True) -> bool:
-        try:
-            return self._publish_usage_panel(force, primary_snapshot, allow_primary)
-        except Exception as error:
-            # Usage display is best-effort, including during turn cleanup.
-            log(f"usage panel update failed: {error!r}")
-            return True
-
-    def _publish_usage_panel(self, force: bool, primary_snapshot: dict | None,
-                             allow_primary: bool) -> bool:
-        selection = self._usage_panel_account()
-        if selection is None:
+    def _update_usage_panel(self, *, refreshed_account: str | None = None) -> bool:
+        sent = getattr(self, "_sent_account_usage", None)
+        if sent is None:
             return False
-        account, label = selection
-        epoch = getattr(self, "account_epoch", 0)
-        previous = getattr(self, "_usage_panel_sent", None)
-        primary = account == self.account
-        # _pump resets the marker on connect. The hub may still have a
-        # fallback frame from before reconnecting or restarting.
-        first_publish = previous is None and hasattr(self, "_usage_panel_sent")
-        returning = primary and (first_publish or (
-            previous is not None and previous[0] == epoch and previous[1] != account
-        ))
-        cached = getattr(self, "fallback_usage", {}).get(account) or {}
-        if primary:
-            if not allow_primary and not returning:
-                return True
-            primary_usage = primary_snapshot or getattr(self, "last_usage_frame", None) or {}
-            # A bridge-wide switch blanks old data. Only recovery within the
-            # same epoch may select a newer cached snapshot for the primary.
-            if not returning or cached.get("captured_at", 0) <= primary_usage.get(
-                "captured_at", getattr(self, "_usage_blank_at", 0)
-            ):
-                cached = primary_usage
-        shown_account = account
-        missing_fallback_usage = not primary and not cached.get("windows")
-        if missing_fallback_usage:
-            # A refresh can fail or an account can have no sessions yet.
-            # Keep real usage visible while waiting for the selected account.
-            self._request_panel_refresh(account)
-            cached = getattr(self, "last_usage_frame", None) or {}
-            shown_account = self.account
-            if not cached.get("windows"):
-                last_good = getattr(self, "_usage_panel_last_good", None)
-                if not last_good or last_good[0] != epoch:
-                    return True
-                _, shown_account, cached = last_good
-            using = "using" if self.session_carry_enabled else "new chats on"
-            label = f"{shown_account[:16]} (usage shown; {using} {account[:16]})"
-        visible = {
-            # The hub preserves omitted metadata. Explicit nulls clear
-            # another account's plan or credit balance when none is known.
-            "plan": None, "credits": None,
-            "availability": "unavailable", "windows": [], "captured_at": time.time(),
-            **cached, "type": "usage_update", "agent_id": self.agent_id,
-            "provider": "codex", "account": label,
-        }
-        reset = self._known_limit_reset(shown_account)
-        if reset != visible.get("limited_until") or reset <= time.time():
-            visible.pop("limited_window", None)
-        if reset > time.time():
-            visible["limited_until"] = reset
-        else:
-            visible.pop("limited_until", None)
-        if not visible["windows"]:
-            if primary and "limited_until" in visible:
-                visible["availability"] = "available"
-            elif (primary and previous is not None and previous[:2] == (epoch, account)
-                  and "limited_until" in previous[2]):
-                visible["availability"] = "available"
-            elif primary and not returning:
-                return True
-            else:
-                visible["availability"] = "unavailable"
-                visible.pop("limited_until", None)
-                visible.pop("limited_window", None)
-        fingerprint = {key: value for key, value in visible.items() if key != "captured_at"}
-        captured_at = cached.get("captured_at")
-        published = (epoch, account, fingerprint, captured_at)
-        if (returning and primary_snapshot is None) or (
-            not primary and not missing_fallback_usage and (previous is None or previous[:2] != published[:2])
-        ):
-            self._request_panel_refresh(account)
-        if previous != published or (force and not missing_fallback_usage):
-            if returning and not visible["windows"] and "limited_until" in visible:
-                # An empty limited frame inherits the hub's previous windows.
-                # Clear the fallback snapshot before showing the primary limit.
-                self.send({key: value for key, value in {**visible, "availability": "unavailable"}.items()
-                           if key not in ("limited_until", "limited_window")})
-            self.send(visible)
-            self._usage_panel_sent = published
-            if visible["windows"] and not missing_fallback_usage:
-                self._usage_panel_last_good = (epoch, shown_account, cached)
+        try:
+            routing = self._usage_routing()
+            if routing != self._sent_usage_routing:
+                self.send(routing)
+                self._sent_usage_routing = routing
+            for name in self.accounts:
+                cached = self.fallback_usage.get(name) or {}
+                reset = self._known_limit_reset(name)
+                limited = reset > time.time()
+                previous = sent.get(name)
+                clearing = previous is not None and "limited_until" in previous
+                if not cached.get("windows") and not limited and not clearing:
+                    continue
+                frame = {**cached, "type": "usage_update", "agent_id": self.agent_id,
+                         "provider": "codex", "account": name, "availability": "available",
+                         "windows": cached.get("windows") or []}
+                frame.setdefault("captured_at", previous["captured_at"] if previous else time.time())
+                if limited:
+                    frame["limited_until"] = int(reset)
+                    if reset != cached.get("limited_until"):
+                        frame.pop("limited_window", None)
+                else:
+                    frame.pop("limited_until", None)
+                    frame.pop("limited_window", None)
+                if name == refreshed_account or frame != previous:
+                    self.send(frame)
+                    sent[name] = frame
+        except Exception as error:
+            log(f"usage update failed: {error!r}")
         return True
 
     def _request_panel_refresh(self, account: str) -> None:
         pending = getattr(self, "_usage_panel_refreshes", None)
         if pending is None:
             pending = self._usage_panel_refreshes = {}
-        if account not in pending:
+        if account not in pending or pending[account].done():
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -1860,23 +1863,15 @@ class Bridge:
             refresh = (self.refresh_usage() if account == self.account
                        else self.refresh_usage(panel_account=account))
             task = pending[account] = loop.create_task(refresh)
-            epoch = getattr(self, "account_epoch", 0)
 
             def finished(done: asyncio.Task) -> None:
-                pending.pop(account, None)
+                if pending.get(account) is done:
+                    pending.pop(account, None)
                 if done.cancelled():
                     return
                 if error := done.exception():
                     log(f"usage panel refresh failed: {error!r}")
                     return
-                if epoch != getattr(self, "account_epoch", 0):
-                    try:
-                        selection = self._usage_panel_account()
-                        if selection and selection[0] == account and account != self.account:
-                            self._request_panel_refresh(account)
-                    except Exception as error:
-                        log(f"usage panel refresh retry failed: {error!r}")
-
             task.add_done_callback(finished)
 
     async def _watch_usage_panel(self) -> None:
@@ -1884,19 +1879,38 @@ class Bridge:
             await asyncio.sleep(60)
             self._update_usage_panel()
 
-    async def refresh_usage(self, thread_id: str | None = None, *, panel_account: str | None = None) -> None:
+    async def _read_account_usage(self, account: str, thread_id: str | None, *,
+                                  run_started_at: float | None = None) -> dict | None:
+        other_sessions = tuple(home / "sessions" for name, home in self.accounts.items() if name != account)
+        options = {"run_started_at": run_started_at} if run_started_at is not None else {}
+        if other_sessions:
+            owners: dict[str, str | None] = {}
+            for binding in getattr(self, "bindings", {}).values():
+                if not isinstance(binding, dict) or binding.get("_fork_source"):
+                    continue
+                session = binding.get("session_id")
+                if not isinstance(session, str) or not session:
+                    continue
+                owner = self.session_account(binding)
+                owners[session] = owner if owners.get(session, owner) == owner else None
+            options = {"account": account, "owners": owners,
+                       "allow_shared": account == self.account or run_started_at is not None,
+                       "run_started_at": run_started_at}
+        return await asyncio.to_thread(read_codex_usage, thread_id, self.sessions_dir_for(account),
+                                       other_sessions=other_sessions, **options)
+
+    async def refresh_usage(self, thread_id: str | None = None, *, panel_account: str | None = None,
+                            run_started_at: float | None = None) -> None:
         epoch = getattr(self, "account_epoch", 0)
         if panel_account is not None:
             prior = self.fallback_usage.get(panel_account)
-            usage = await asyncio.to_thread(read_codex_usage, thread_id, self.sessions_dir_for(panel_account))
+            usage = await self._read_account_usage(panel_account, thread_id, run_started_at=run_started_at)
             if (usage and self.fallback_usage.get(panel_account) is prior
                     and usage.get("captured_at", 0) >= (prior or {}).get("captured_at", 0)):
                 self.fallback_usage[panel_account] = {**(prior or {}), **usage}
-            selection = self._usage_panel_account()
-            if epoch == getattr(self, "account_epoch", 0) and selection and selection[0] == panel_account:
-                self._update_usage_panel(force=True)
+            self._update_usage_panel(refreshed_account=panel_account)
             return
-        usage = await asyncio.to_thread(read_codex_usage, thread_id, self.sessions_dir)
+        usage = await self._read_account_usage(self.account, thread_id, run_started_at=run_started_at)
         if epoch != self.account_epoch:
             # /switch landed while we were scanning: this snapshot belongs to the
             # account we left, and sending it would overwrite clear_usage()'s
@@ -1932,27 +1946,16 @@ class Bridge:
             else:
                 visible.pop("limited_until", None)
                 visible.pop("limited_window", None)
-            if not self._update_usage_panel(force=True, primary_snapshot=visible):
+            if not self._update_usage_panel(refreshed_account=self.account):
                 self.send(visible)
         else:
-            self._update_usage_panel(force=True, primary_snapshot={}, allow_primary=False)
+            self._update_usage_panel()
 
     def clear_usage(self) -> None:
-        """Blank the usage panel, used right after an account switch.
-
-        The account we just moved to keeps its rollouts in its own CODEX_HOME
-        and has none until its first run, so read_codex_usage() finds nothing
-        and the hub would otherwise keep showing the account we just left —
-        likely the one sitting at 100%. The hub accepts an "unavailable"
-        snapshot with no windows for exactly this.
-        """
+        """Reset the primary's local view while retaining per-account readings."""
         self.last_usage_frame = None
         self._usage_blank_at = time.time()
-        self.send({
-            "type": "usage_update", "agent_id": self.agent_id, "provider": "codex",
-            "account": getattr(self, "account", "default"),
-            "availability": "unavailable", "windows": [], "captured_at": self._usage_blank_at,
-        })
+        self._update_usage_panel()
 
     def post(self, key_frame: dict, text: str, tldr: str | None = None,
              attachments: list[dict] | None = None) -> None:
@@ -4311,6 +4314,7 @@ class Bridge:
                 f"model={model or 'default'} sandbox={mode}"
                 + (f" attachments@{tmpdir}" if tmpdir else "")
             )
+            run_started_at = time.time()
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=binding["cwd"],
@@ -4376,17 +4380,13 @@ class Bridge:
                         elif kind == "turn.completed":
                             break
                     await proc.wait()
+                    usage_thread = new_session_id or binding.get("session_id")
                     if run_account == self.account:
-                        await self.refresh_usage(new_session_id or binding.get("session_id"))
-                    elif self._fallback_order(binding) or self._turn_fallback_order({}):
-                        usage = await asyncio.to_thread(
-                            read_codex_usage, new_session_id or binding.get("session_id"), sessions_dir)
-                        if usage:
-                            self.fallback_usage[run_account] = {
-                                **usage, "type": "usage_update", "agent_id": self.agent_id,
-                                "provider": "codex", "account": run_account,
-                            }
-                            self._update_usage_panel(force=True)
+                        await self.refresh_usage(usage_thread, run_started_at=run_started_at)
+                    elif usage_thread and (
+                        self._fallback_order(binding) or getattr(self, "_sent_account_usage", None) is not None
+                    ):
+                        await self.refresh_usage(usage_thread, panel_account=run_account, run_started_at=run_started_at)
             except TimeoutError:
                 raise CodexRunTimeout(f"timed out after {self.timeout}s")
             finally:
@@ -4558,19 +4558,14 @@ class Bridge:
                 await ws.send(json.dumps(frame))
 
         send_task = asyncio.create_task(sender())
-        self._usage_panel_sent = None
+        self._sent_account_usage = {}
+        self._sent_usage_routing = None
         panel_task = None
-
-        def panel_selection() -> tuple[str, str] | None:
-            try:
-                return self._usage_panel_account()
-            except Exception as error:
-                log(f"usage panel selection failed: {error!r}")
-                return None
-
         try:
-            if panel_selection() is not None:
-                panel_task = asyncio.create_task(self._watch_usage_panel())
+            self._update_usage_panel()
+            panel_task = asyncio.create_task(self._watch_usage_panel())
+            for account in self.accounts:
+                self._request_panel_refresh(account)
             async for raw in ws:
                 try:
                     frame = json.loads(raw)
@@ -4584,12 +4579,8 @@ class Bridge:
                 elif kind in ("inbound_update", "inbound_delete"):
                     self.handle_inbound_control(frame)
                 elif kind == "usage_refresh":
-                    selection = panel_selection()
-                    if selection is not None and selection[0] != self.account:
-                        self._update_usage_panel()
-                        self._request_panel_refresh(selection[0])
-                    else:
-                        asyncio.create_task(self.refresh_usage())
+                    for account in self.accounts:
+                        self._request_panel_refresh(account)
                 elif kind == "history_response":
                     self.handle_history_response(frame)
                 elif kind == "schedule_response":

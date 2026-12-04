@@ -689,18 +689,28 @@ export interface AgentUsage {
   credits?: { has_credits?: boolean; unlimited?: boolean; balance?: string } | null;
 }
 
+export interface AgentUsageAccount {
+  account: string;
+  usage: AgentUsage | null;
+  stale: boolean;
+  status: "usable" | "capped" | "limited" | "unavailable" | null;
+}
+
 export interface AgentUsageResponse {
   usage: AgentUsage | null;
   refreshing: boolean;
   stale: boolean;
+  accounts?: AgentUsageAccount[];
+  default_account?: string | null;
+  default_reason?: "primary" | "fallback";
+  primary_account?: string | null;
+  thread_accounts?: Record<string, string>;
 }
 
-export interface AgentUsageEvent {
+export interface AgentUsageEvent extends Partial<AgentUsageResponse> {
   type: "agent_usage";
   agent_id: string;
-  usage: AgentUsage;
-  /** Older hubs omit this; clients must default it to false. */
-  stale?: boolean;
+  usage: AgentUsage | null;
 }
 
 export interface ChannelAgent {

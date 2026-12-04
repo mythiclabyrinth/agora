@@ -227,6 +227,28 @@ describe("agent usage events", () => {
     expect(next.stale).toBe(true);
   });
 
+  it("updates the default and replaces thread routing without reopening the panel", () => {
+    const qc = new QueryClient();
+    const room = keys.agentUsage("claude");
+    qc.setQueryData<AgentUsageResponse>(room, {
+      usage: null, refreshing: true, stale: false, default_account: "work",
+      thread_accounts: { "room:42": "work" },
+    });
+    const accounts: NonNullable<AgentUsageResponse["accounts"]> = [
+      { account: "work", status: "capped", usage: null, stale: false },
+      { account: "personal", status: "usable", usage: null, stale: false },
+    ];
+    applyWsEvent(qc, {
+      type: "agent_usage", agent_id: "claude", usage: null, accounts,
+      primary_account: "work", default_account: "personal", default_reason: "fallback",
+      thread_accounts: {},
+    }, { username: "me" });
+    expect(qc.getQueryData<AgentUsageResponse>(room)).toMatchObject({
+      accounts, default_account: "personal", default_reason: "fallback",
+      thread_accounts: {}, refreshing: false,
+    });
+  });
+
   it("defaults missing stale to false for older hubs", () => {
     const qc = new QueryClient();
     qc.setQueryData<AgentUsageResponse>(keys.agentUsage("claude"), {
