@@ -107,7 +107,7 @@ export function useConversationList({
   lastReadId: () => number | undefined;
   ack: (id: number, onError: () => void) => void;
   /** Every scroll's "near the bottom" verdict (the channel's jump pill). */
-  onNearBottom?: (near: boolean) => void;
+  onNearBottom?: (near: boolean, distance: number, viewport: number) => void;
 }) {
   /* Not at the bottom until the landing says so (see useMessageLanding). */
   const atBottom = useRef(false);
@@ -178,6 +178,10 @@ export function useConversationList({
   const follow = useFollowLatest(listRef, atBottom, isBusy);
   const onViewportLayout = useBottomViewport(listRef, atBottom, isBusy);
 
+  const updateIndicator = (metrics: ScrollMetrics, near: boolean) => {
+    const viewport = metrics.layoutMeasurement.height;
+    onNearBottom?.(near, metrics.contentSize.height - viewport - metrics.contentOffset.y, viewport);
+  };
   const onScrollMetrics = (metrics: ScrollMetrics) => {
     // While a landing or section jump owns the position, scroll events can
     // be stale (the JS thread is busy rendering the destination): they must
@@ -185,7 +189,7 @@ export function useConversationList({
     // flip the jump pill. Each settled jump re-reads the real position.
     const near = isBusy() ? null : trackBottom(metrics, atBottom, onReachedBottom);
     follow.onScroll(metrics);
-    if (near != null) onNearBottom?.(near);
+    if (near != null) updateIndicator(metrics, near);
   };
   const onScrollPosition = (e: ScrollEvent) => onScrollMetrics(e.nativeEvent);
 
@@ -227,6 +231,14 @@ export function useConversationList({
         }
       },
       onStartReachedThreshold: START_REACHED_THRESHOLD,
+      onTouchStart: () => {
+        if (!follow.isJumpingToLatest()) return;
+        // Native scrolling can settle without delivering the last event.
+        // A tap at the destination should preserve follow and acknowledge it.
+        const metrics = listScrollMetrics(listRef.current);
+        if (metrics) onScrollMetrics(metrics);
+        follow.onTouchStart();
+      },
       onScrollBeginDrag: () => {
         landing.cancelLanding();
         follow.onScrollBeginDrag();
@@ -247,7 +259,10 @@ export function useConversationList({
         // A landing pages on its own; only a settled list loads on here.
         if (isBusy()) return;
         const metrics = listScrollMetrics(listRef.current);
-        if (metrics) loadOlderIfAtStart(metrics);
+        if (metrics) {
+          if (landing.decided && !atBottom.current) onScrollMetrics(metrics);
+          loadOlderIfAtStart(metrics);
+        }
       },
       onScroll: onScrollPosition,
       scrollEventThrottle: 64,

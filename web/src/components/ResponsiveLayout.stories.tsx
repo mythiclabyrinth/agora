@@ -430,18 +430,23 @@ export const ChannelJumpToLatest: Story = {
     const canvas = within(canvasElement);
     await canvas.findByText("Release checklist update 50");
     const log = element(canvasElement, "#ago-log");
-    log.scrollTop = log.scrollHeight - log.clientHeight - 250;
+    log.scrollTop = log.scrollHeight - log.clientHeight - 200;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(canvas.queryByRole("button", { name: "Jump to newest message" })).toBeNull();
+    log.scrollTop = log.scrollHeight - log.clientHeight - Math.max(300, log.clientHeight) - 20;
     const arrow = await canvas.findByRole("button", { name: "Jump to newest message" });
     expect(arrow.textContent).toBe("");
+    log.scrollTop = log.scrollHeight - log.clientHeight - 150;
+    await waitFor(() => expect(canvas.queryByRole("button", { name: "Jump to newest message" })).toBeNull());
     storyClient.setQueryData(keys.groups, fixtureGroups);
-    await canvas.findByRole("button", { name: "Jump to newest message, 4 new" });
+    const countedArrow = await canvas.findByRole("button", { name: "Jump to newest message, 4 new" });
     // Expand the last message after the click handler measured the log,
     // before the browser takes its first smooth-scroll animation step.
     const last = element(log, '[data-mid="149"]');
-    arrow.addEventListener("click", () => queueMicrotask(() => {
+    countedArrow.addEventListener("click", () => queueMicrotask(() => {
       last.style.minHeight = "600px";
     }), { once: true });
-    arrow.focus();
+    countedArrow.focus();
     await userEvent.keyboard("{Enter}");
     expect(log).toHaveFocus();
     await waitFor(() => expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2));
@@ -454,5 +459,68 @@ export const ChannelJumpToLatest: Story = {
     log.scrollTop = 0;
     await canvas.findByText("Older channel history");
     expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeGreaterThan(250);
+  },
+};
+
+
+export const InterruptedThreadJump: Story = {
+  ...ThreadJumpToLatest,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText("Release checklist update 50");
+    const log = element(canvasElement, "#ago-thread-log");
+    log.scrollTop = 0;
+    const arrow = await canvas.findByRole("button", { name: "Jump to newest reply" });
+    await waitFor(() => expect(releaseOlder).toBeDefined());
+    arrow.click();
+    log.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -120 }));
+    log.scrollTo({ top: 120, behavior: "instant" });
+    const row = element(log, '[data-mid="100"]');
+    const before = row.getBoundingClientRect().top;
+    releaseOlder!();
+    await canvas.findByText(fixtureReplies[0].text);
+    await waitFor(() => expect(Math.abs(row.getBoundingClientRect().top - before)).toBeLessThan(2));
+  },
+};
+
+export const NewReplyWhileReading: Story = {
+  ...ThreadJumpToLatest,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText("Release checklist update 50");
+    const log = element(canvasElement, "#ago-thread-log");
+    log.scrollTop = log.scrollHeight - log.clientHeight - 150;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(canvas.queryByRole("button", { name: /Jump to newest reply/ })).toBeNull();
+    storyClient.setQueryData<MessagePages>(keys.messages("general", 42), data =>
+      appendMessage(data, { ...historyRows[0], id: 151, seq: 151, text: "A new reply arrived. ".repeat(200) }));
+    await canvas.findByRole("button", { name: "Jump to newest reply, 1 new" });
+  },
+};
+
+export const LiveReplyWithOlderPageAfterJump: Story = {
+  ...ThreadJumpToLatest,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText("Release checklist update 50");
+    const log = element(canvasElement, "#ago-thread-log");
+    log.scrollTop = 0;
+    const arrow = await canvas.findByRole("button", { name: "Jump to newest reply" });
+    await waitFor(() => expect(releaseOlder).toBeDefined());
+    await userEvent.click(arrow);
+    await waitFor(() => expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2));
+    await waitFor(() => expect(canvas.queryByRole("button", { name: /Jump to newest reply/ })).toBeNull());
+    // Deliver both changes in one cache update while the original anchor exists.
+    storyClient.setQueryData<MessagePages>(keys.messages("general", 42), data => {
+      if (!data) return data;
+      return appendMessage({ pages: [...data.pages, fixtureReplies], pageParams: [...data.pageParams, 100] },
+        { ...historyRows[0], id: 151, seq: 151, text: "Live reply delivered with history. ".repeat(40) });
+    });
+    try {
+      await canvas.findByText(/^Live reply delivered with history/);
+      expect(log.scrollHeight - log.scrollTop - log.clientHeight).toBeLessThan(2);
+    } finally {
+      releaseOlder!();
+    }
   },
 };

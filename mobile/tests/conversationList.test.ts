@@ -131,10 +131,25 @@ describe("useConversationList", () => {
     act(() => jest.advanceTimersByTime(100));
     expect(h.list.scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
     h.scroll(true);
-    expect(h.onNearBottom).toHaveBeenLastCalledWith(true);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(true, expect.any(Number), 500);
     act(() => h.hook.listProps.onContentSizeChange());
     act(() => jest.advanceTimersByTime(100));
     expect(h.list.scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
+    h.unmount();
+  });
+
+  it("keeps following when a tap discovers the jump already finished without its final scroll event", () => {
+    const h = mount({ rows: rowsFor(101, 150) }, 100);
+    h.listLoaded();
+    h.scroll(false);
+    act(() => h.hook.jumpToLatest());
+    h.list.getAbsoluteLastScrollOffset.mockReturnValue(1500);
+    act(() => h.hook.listProps.onTouchStart());
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(true, 0, 500);
+    h.list.scrollToEnd.mockClear();
+    act(() => h.hook.listProps.onContentSizeChange());
+    act(() => jest.advanceTimersByTime(100));
+    expect(h.list.scrollToEnd).toHaveBeenCalledWith({ animated: false });
     h.unmount();
   });
 
@@ -217,7 +232,7 @@ describe("useConversationList", () => {
     h.listLoaded();
     expect(h.list.scrollToIndex).toHaveBeenCalledWith({ index: 49, animated: false, viewPosition: 0.5 });
     act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS));
-    expect(h.onNearBottom).toHaveBeenLastCalledWith(true);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(true, expect.any(Number), 500);
     act(() => jest.advanceTimersByTime(1000));
     expect(h.ack).toHaveBeenCalledTimes(1);
     expect(h.ack).toHaveBeenCalledWith(150, expect.any(Function));
@@ -228,7 +243,7 @@ describe("useConversationList", () => {
     const h = mount({ rows: rowsFor(101, 150), target: 120 }, 600);
     h.listLoaded();
     act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS + 1000));
-    expect(h.onNearBottom).toHaveBeenLastCalledWith(false);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(false, expect.any(Number), 500);
     expect(h.ack).not.toHaveBeenCalled();
     h.unmount();
   });
@@ -263,7 +278,7 @@ describe("useConversationList", () => {
       expect(h.list.scrollToEnd).not.toHaveBeenCalled();
       act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS + 1000));
       // The settle re-read restores the truth: mid-conversation.
-      expect(h.onNearBottom).toHaveBeenLastCalledWith(false);
+      expect(h.onNearBottom).toHaveBeenLastCalledWith(false, expect.any(Number), 500);
       expect(h.ack).not.toHaveBeenCalled();
       h.resize(400);
       expect(h.list.scrollToEnd).not.toHaveBeenCalled();
@@ -282,7 +297,7 @@ describe("useConversationList", () => {
     expect(h.onNearBottom).not.toHaveBeenCalled();
     act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS));
     expect(h.onNearBottom).toHaveBeenCalledTimes(1);
-    expect(h.onNearBottom).toHaveBeenLastCalledWith(false);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(false, expect.any(Number), 500);
     h.unmount();
   });
 
@@ -315,7 +330,7 @@ describe("useConversationList", () => {
     // Its own scroll events say nothing about the bottom while it moves.
     h.scroll(false);
     act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS));
-    expect(h.onNearBottom).toHaveBeenLastCalledWith(true);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(true, expect.any(Number), 500);
     act(() => jest.advanceTimersByTime(1000));
     expect(h.ack).toHaveBeenCalledWith(150, expect.any(Function));
     h.unmount();

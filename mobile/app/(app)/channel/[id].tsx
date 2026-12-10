@@ -182,7 +182,7 @@ export default function ChannelScreen() {
   const unread = channelMeta?.channel.unread ?? 0;
 
   const listRef = useRef<FlashListRef<Row>>(null);
-  const jump = useJumpToLatest(channelId);
+  const jump = useJumpToLatest(channelId, undefined, undefined, unread);
   const conversation = useConversationList({
     listRef,
     rows,

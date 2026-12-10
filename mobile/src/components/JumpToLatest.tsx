@@ -1,3 +1,4 @@
+import { typography, weight } from "../lib/theme";
 import React from "react";
 import { Pressable, Text } from "react-native";
 import { ArrowDown } from "lucide-react-native";
@@ -20,5 +21,5 @@ const useStyles = createThemedStyles(({ colors }) => ({
   button: { position: "absolute", right: 12, bottom: 10, minWidth: 44, minHeight: 44, borderRadius: 22,
     paddingHorizontal: 10, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4,
     backgroundColor: colors.accent },
-  count: { color: colors.onAccent, fontSize: 13, fontWeight: "600" },
+  count: { color: colors.onAccent, fontSize: typography.meta.fontSize, fontWeight: weight.semibold },
 }));

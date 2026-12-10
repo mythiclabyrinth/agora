@@ -88,9 +88,10 @@ function ThreadLog({ root, replies, username, isAdmin, mentions, hasOlder, loadi
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
+    const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+    const near = distance < AT_BOTTOM_PX;
     scheduleFinish();
-    jump.onNearBottom(near);
+    jump.onNearBottom(near, distance, box.clientHeight);
     if (near && scrollingToEnd.current) {
       scrollingToEnd.current = false;
       box.scrollTop = box.scrollHeight;
@@ -110,9 +111,13 @@ function ThreadLog({ root, replies, username, isAdmin, mentions, hasOlder, loadi
       anchorRef.current = null;
       const row = box.querySelector<HTMLElement>(`[data-mid="${anchor.mid}"]`);
       if (row) box.scrollTop += row.offsetTop - anchor.top;
-      return;
+      if (scrollingToEnd.current) scrollToLatest(AT_BOTTOM_PX);
+      else if (stickRef.current) box.scrollTop = box.scrollHeight;
+    } else if (stickRef.current) box.scrollTop = box.scrollHeight;
+    if (!stickRef.current) {
+      const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+      jump.onNearBottom(distance < AT_BOTTOM_PX, distance, box.clientHeight);
     }
-    if (stickRef.current) box.scrollTop = box.scrollHeight;
   }, [replies.length, pageCount]);
 
   useLayoutEffect(() => {
@@ -137,7 +142,6 @@ function ThreadLog({ root, replies, username, isAdmin, mentions, hasOlder, loadi
     const box = boxRef.current;
     if (!box) return;
     if (jumpTarget?.container === "thread") jumpClear();
-    anchorRef.current = null;
     stickRef.current = true;
     scrollToLatest(AT_BOTTOM_PX);
   };

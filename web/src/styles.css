@@ -4169,4 +4169,4 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
   border: 1px solid var(--border); background: var(--surface-raised); color: var(--text);
   box-shadow: 0 2px 8px rgba(0,0,0,.2); cursor: pointer;
 }
-.ago-log-wrap:has(.ago-jump-latest) .ago-section-rail { max-height: max(0px, calc(100% - 128px)); }
+.ago-log-wrap:has(.ago-jump-latest) .ago-section-rail { max-height: min(82%, calc(100% - 128px)); }

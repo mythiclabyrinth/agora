@@ -38,7 +38,6 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
 
   const boxRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
-  const jump = useJumpToLatest(channelId);
   const { scrollingToEnd, scrollToLatest, scheduleFinish, finish } = useScrollToLatest(boxRef);
   const stickRef = useRef(true);           // was the user at the bottom pre-render?
   const landOnDividerRef = useRef(false);
@@ -57,6 +56,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
 
   const channel = groups.flatMap(g => g.channels || []).find(c => c.id === channelId);
   const unread = channel?.unread || 0;
+  const jump = useJumpToLatest(channelId, undefined, undefined, unread);
 
   /* Divider position is captured once per channel entry (like
      _agoDividerChan): after the last-read id at the moment of entry. */
@@ -109,9 +109,10 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
+    const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+    const near = distance < AT_BOTTOM_PX;
     scheduleFinish();
-    jump.onNearBottom(near);
+    jump.onNearBottom(near, distance, box.clientHeight);
     if (near && scrollingToEnd.current) {
       scrollingToEnd.current = false;
       box.scrollTop = box.scrollHeight;
@@ -132,15 +133,18 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
       anchorRef.current = null;
       const row = box.querySelector<HTMLElement>(`[data-mid="${anchor.mid}"]`);
       if (row) box.scrollTop += row.offsetTop - anchor.top;
-      return;
-    }
-    if (landOnDividerRef.current && dividerRef.current) {
+      if (scrollingToEnd.current) scrollToLatest(AT_BOTTOM_PX);
+      else if (stickRef.current) box.scrollTop = box.scrollHeight;
+    } else if (landOnDividerRef.current && dividerRef.current) {
       landOnDividerRef.current = false;
       stickRef.current = false;
       box.scrollTop = Math.max(0, dividerRef.current.offsetTop - 8);
-      jump.onNearBottom(box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX);
     } else if (stickRef.current) {
       box.scrollTop = box.scrollHeight;
+    }
+    if (!stickRef.current) {
+      const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+      jump.onNearBottom(distance < AT_BOTTOM_PX, distance, box.clientHeight);
     }
   }, [messages.length, channelId, q.data?.pages.length]);
 
@@ -188,7 +192,6 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
     const box = boxRef.current;
     if (!box) return;
     if (jumpTarget?.container === "log") jumpClear();
-    anchorRef.current = null;
     landOnDividerRef.current = false;
     stickRef.current = true;
     scrollToLatest(AT_BOTTOM_PX);

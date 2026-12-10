@@ -11,7 +11,7 @@ it("shows a bare arrow away from the end and counts only replies added since lea
   const press = jest.fn();
   function Timeline({ ids, scope }: { ids: number[]; scope: number }) {
     const jump = useJumpToLatest(scope, ids.map(id => ({ id, author_type: "user", author_id: id === 23 ? "me" : "other" })), "me");
-    position = jump.onNearBottom;
+    position = near => jump.onNearBottom(near, near ? 0 : 700, 500);
     return jump.visible ? React.createElement(JumpToLatest, { label: "Jump to newest reply", count: jump.count, onPress: press }) : null;
   }
   let tree!: ReactTestRenderer;

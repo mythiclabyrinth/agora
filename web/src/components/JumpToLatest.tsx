@@ -37,8 +37,9 @@ export function useScrollToLatest(logRef: RefObject<HTMLDivElement | null>) {
 }
 
 export function JumpToLatest({ label, count, onClick, logRef }: { logRef: React.RefObject<HTMLDivElement | null>; label: string; count: number; onClick: () => void }) {
-  return <button type="button" className="ago-jump-latest" title={label}
-    aria-label={count > 0 ? `${label}, ${count} new` : label} onClick={event => {
+  const description = count > 0 ? `${label}, ${count} new` : label;
+  return <button type="button" className="ago-jump-latest" title={description}
+    aria-label={description} onClick={event => {
       if (event.detail === 0) logRef.current?.focus({ preventScroll: true });
       onClick();
     }}>
