@@ -45,3 +45,14 @@ export const NoAgentsListening: Story = {
     },
   },
 };
+
+export const LongChannel: Story = {
+  parameters: {
+    apiRoutes: {
+      ...meta.parameters.apiRoutes,
+      "GET /api/channels/general/messages?limit=50": {
+        messages: Array.from({ length: 40 }, (_, i) => ({ ...fixtureMessages[0], id: 100 + i, text: `Channel update ${i + 1}` })),
+      },
+    },
+  },
+};

@@ -186,6 +186,32 @@ describe("useFollowLatest", () => {
     h.unmount();
   });
 
+  it("a touch without a drag interrupts a jump and cancels following", () => {
+    const h = setup();
+    h.scroll(1500);
+    h.scroll(300);
+    h.hook.onJumpToLatest();
+    h.scroll(500);
+    h.hook.onTouchStart();
+    h.grow();
+    expect(h.list.current.scrollToEnd).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it("stops following when a status-bar tap interrupts a jump to latest", () => {
+    const h = setup();
+    h.scroll(1500);
+    h.scroll(0);
+    h.hook.onJumpToLatest();
+    h.scroll(950);
+    h.grow();
+    expect(h.list.current.scrollToEnd).toHaveBeenCalledTimes(1);
+    h.scroll(0);
+    h.grow();
+    expect(h.list.current.scrollToEnd).toHaveBeenCalledTimes(1);
+    h.unmount();
+  });
+
   it("stops following when a programmatic jump moves the viewer away", () => {
     const h = setup();
     h.scroll(1500);

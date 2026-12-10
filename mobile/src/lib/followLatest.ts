@@ -54,7 +54,10 @@ export function useFollowLatest(
   // until the next drag. A finger still down is never overridden.
   const dragging = useRef(false);
   const flinging = useRef(false);
-  // The last scroll position seen at the end: the baseline for movedAwayFromEnd.
+  // Compare consecutive positions during an explicit jump, including one
+  // started at the very top of history.
+  const lastScroll = useRef<ScrollMetrics | null>(null);
+  const jumpingToLatest = useRef(false);
   const atEnd = useRef<ScrollMetrics | null>(null);
   const frame = useRef<number | null>(null);
   const busy = useRef(isBusy);
@@ -64,7 +67,10 @@ export function useFollowLatest(
   }, []);
 
   const onScroll = useCallback((e: ScrollMetrics) => {
+    const baseline = jumpingToLatest.current ? lastScroll.current : atEnd.current;
+    lastScroll.current = e;
     if (atBottom.current) {
+      jumpingToLatest.current = false;
       following.current = true;
       atEnd.current = {
         contentOffset: { y: e.contentOffset.y },
@@ -78,8 +84,11 @@ export function useFollowLatest(
     // status-bar tap scrolls to the top without drag or momentum events.
     if (
       dragging.current || flinging.current || busy.current() ||
-      (atEnd.current != null && movedAwayFromEnd(atEnd.current, e))
-    ) following.current = false;
+      (baseline != null && movedAwayFromEnd(baseline, e))
+    ) {
+      following.current = false;
+      jumpingToLatest.current = false;
+    }
   }, [atBottom]);
   const onScrollBeginDrag = useCallback(() => {
     // Catching a fling ends it, whether or not its momentum end arrives.
@@ -107,6 +116,7 @@ export function useFollowLatest(
   const onJumpAway = useCallback(() => {
     flinging.current = false;
     following.current = false;
+    jumpingToLatest.current = false;
   }, []);
   const onContentSizeChange = useCallback(() => {
     // A landing that settles on the newest message marks the viewer at the
@@ -138,6 +148,14 @@ export function useFollowLatest(
     onMomentumScrollBegin,
     onMomentumScrollEnd,
     onProgrammaticScroll,
+    isJumpingToLatest: () => jumpingToLatest.current,
+    onTouchStart: () => {
+      if (jumpingToLatest.current) onJumpAway();
+    },
+    onJumpToLatest: () => {
+      jumpingToLatest.current = true;
+      following.current = true;
+    },
     onJumpAway,
     onContentSizeChange,
   };

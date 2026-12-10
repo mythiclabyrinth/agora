@@ -114,6 +114,12 @@ export const ComposerFocusShortcuts: Story = {
     await userEvent.keyboard("{Enter}");
     expect(input).toHaveFocus();
     expect(input).toHaveValue("");
+    const log = canvasElement.querySelector<HTMLElement>("#ago-log")!;
+    await userEvent.click(log);
+    expect(log).toHaveFocus();
+    await userEvent.keyboard("x");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("x");
   },
 };
 
@@ -152,6 +158,13 @@ export const ThreadComposerFocusShortcuts: Story = {
     expect(document.activeElement).toBe(document.body);
     await userEvent.keyboard("{Enter}");
     expect(input).toHaveFocus();
+    const log = canvasElement.querySelector<HTMLElement>("#ago-thread-log")!;
+    await userEvent.click(log);
+    expect(log).toHaveFocus();
+    await userEvent.keyboard("x");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("x");
+    await userEvent.clear(input);
     await userEvent.keyboard("{Escape}{Escape}");
     await waitFor(() => expect(useUiState.getState().threadRoot).toBeNull());
   },
