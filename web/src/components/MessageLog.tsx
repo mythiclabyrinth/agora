@@ -257,7 +257,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
             </div>
           )}
         </div>
-        {jump.visible && <JumpToLatest logRef={boxRef} label="Jump to newest message" count={unread} onClick={jumpToLatest} />}
+        {jump.visible && <JumpToLatest logRef={boxRef} label="Jump to newest message" count={jump.count} onClick={jumpToLatest} />}
         <SectionRail boxRef={boxRef} messages={messages as Message[]} />
       </div>
     </>

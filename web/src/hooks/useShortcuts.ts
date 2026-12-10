@@ -12,7 +12,7 @@ import { useJarvis } from "../state/jarvis";
 const editing = (target: EventTarget | null) => target instanceof HTMLElement && !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
 const typeTarget = (target: EventTarget | null) => target instanceof HTMLElement &&
   (target === document.body || !!target.closest("#ago-log, #ago-thread-log")) &&
-  !target.closest("button, a, [role='button'], [role='option'], [role='tab'], summary, [tabindex]");
+  !target.closest("button, a, [role='button'], [role='option'], [role='tab'], summary, [tabindex]:not(#ago-log):not(#ago-thread-log)");
 let lastComposerKey: string | null = null;
 const isOverlayOpen = (ignorePicker = false) => overlayOpen(!!useAddressing.getState().pickerKey, ignorePicker);
 function composerKey(): string | null {

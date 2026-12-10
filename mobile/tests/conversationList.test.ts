@@ -153,6 +153,25 @@ describe("useConversationList", () => {
     h.unmount();
   });
 
+  it("a stale prepend measurement preserves the visible arrow without acknowledging or following", () => {
+    const h = mount({ rows: rowsFor(101, 150), target: 120 }, 600);
+    h.listLoaded();
+    act(() => jest.advanceTimersByTime(SECTION_JUMP_SETTLE_MS));
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(false, 900, 500);
+    const indicatorUpdates = h.onNearBottom.mock.calls.length;
+    h.list.getAbsoluteLastScrollOffset.mockReturnValue(1500);
+    h.update({ rows: rowsFor(51, 150), pageCount: 2 });
+    // Offset/height briefly imply the bottom while the page is inserted above.
+    act(() => h.hook.listProps.onContentSizeChange());
+    act(() => jest.advanceTimersByTime(1000));
+    act(() => h.hook.listProps.onContentSizeChange());
+    act(() => jest.advanceTimersByTime(1000));
+    expect(h.onNearBottom).toHaveBeenCalledTimes(indicatorUpdates);
+    expect(h.ack).not.toHaveBeenCalled();
+    expect(h.list.scrollToEnd).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
   function mount(initial: Props = {}, offset = 0) {
     const list = {
       scrollToIndex: jest.fn(),

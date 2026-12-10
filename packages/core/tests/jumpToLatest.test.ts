@@ -40,3 +40,25 @@ it("counts from leaving the bottom across threshold crossings, page loads and re
     Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   }
 });
+
+it("shows channel unreads below the distance threshold and hides when they clear", () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  let result!: ReturnType<typeof useJumpToLatest>;
+  function Channel({ unread }: { unread: number }) {
+    result = useJumpToLatest("channel", undefined, undefined, unread);
+    return null;
+  }
+  let tree!: ReactTestRenderer;
+  act(() => { tree = create(createElement(Channel, { unread: 3 })); });
+  try {
+    act(() => result.onNearBottom(false, 100, 500));
+    expect(result.visible).toBe(true);
+    expect(result.count).toBe(3);
+    act(() => tree.update(createElement(Channel, { unread: 0 })));
+    expect(result.visible).toBe(false);
+    expect(result.count).toBe(0);
+  } finally {
+    act(() => tree.unmount());
+    Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+  }
+});

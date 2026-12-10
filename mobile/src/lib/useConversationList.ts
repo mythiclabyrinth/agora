@@ -8,7 +8,7 @@ import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 
 import { type SectionJumpList, useSectionJump } from "../components/SectionRail";
 import { useFollowLatest } from "./followLatest";
-import { type ScrollMetrics, trackBottom, useReadAck } from "./readAck";
+import { type ScrollMetrics, isNearBottom, trackBottom, useReadAck } from "./readAck";
 import { useBottomViewport } from "./useBottomViewport";
 import { type LandingHistory, useMessageLanding } from "./useMessageLanding";
 
@@ -260,7 +260,12 @@ export function useConversationList({
         if (isBusy()) return;
         const metrics = listScrollMetrics(listRef.current);
         if (metrics) {
-          if (landing.decided && !atBottom.current) onScrollMetrics(metrics);
+          if (follow.isJumpingToLatest()) onScrollMetrics(metrics);
+          // A prepend can temporarily report the end while FlashList restores
+          // its offset. Only an actual scroll or explicit jump can mark it read.
+          else if (landing.decided && !atBottom.current && !isNearBottom(metrics)) {
+            updateIndicator(metrics, false);
+          }
           loadOlderIfAtStart(metrics);
         }
       },
