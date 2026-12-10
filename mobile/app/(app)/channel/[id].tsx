@@ -1,9 +1,10 @@
-import { SheetHeader } from "../../../src/components/SheetHeader";
-import { previewText } from "../../../src/lib/previewText";
 /* Channel view: inverted infinite list, "New" divider from the read marker,
    live typing/progress, mention-aware composer, pins/stars sheets, and
    long-press message actions (thread / star / pin). */
 
+import { JumpToLatest, JUMP_RAIL_INSET } from "../../../src/components/JumpToLatest";
+import { SheetHeader } from "../../../src/components/SheetHeader";
+import { previewText } from "../../../src/lib/previewText";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -19,7 +20,7 @@ import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
 import { Headphones } from "lucide-react-native";
 import {
-  flattenMessages,
+  useJumpToLatest, flattenMessages,
   FEATURES,
   useChannelAgents,
   useGroups,
@@ -181,7 +182,7 @@ export default function ChannelScreen() {
   const unread = channelMeta?.channel.unread ?? 0;
 
   const listRef = useRef<FlashListRef<Row>>(null);
-  const [showJump, setShowJump] = useState(false);
+  const jump = useJumpToLatest(channelId);
   const conversation = useConversationList({
     listRef,
     rows,
@@ -208,7 +209,7 @@ export default function ChannelScreen() {
     onOpeningDecided,
     lastReadId: () => channelMeta?.channel.last_read_id,
     ack: (id, onError) => markRead.mutate(id, { onError }),
-    onNearBottom: (near) => setShowJump(!near),
+    onNearBottom: jump.onNearBottom,
   });
   const highlightedId = conversation.highlightedId;
 
@@ -380,25 +381,13 @@ export default function ChannelScreen() {
             messages={chronological}
             activeMessageId={conversation.activeSectionMessageId}
             onJump={conversation.onRailJump}
-            // Leaves the lower-right region free for the absolutely positioned
-            // unread pill; typing/progress rows sit outside this list wrapper.
-            // Their conditional height changes the clearance, and the rail and
-            // pill overlap horizontally, so keep a deliberate vertical margin.
-            bottomInset={120}
+            bottomInset={JUMP_RAIL_INSET}
           />
+          {jump.visible && <JumpToLatest label="Jump to newest message" count={unread} onPress={() => {
+            conversation.jumpToLatest();
+            if (unread > 0) markRead.mutate(null);
+          }} />}
         </View>
-        {showJump && unread > 0 ? (
-          <Pressable
-            style={styles.jump}
-            onPress={() => {
-              conversation.cancelJumps();
-              listRef.current?.scrollToEnd({ animated: true });
-              markRead.mutate(null);
-            }}
-          >
-            <Text style={styles.jumpText}>↓ {unread} new</Text>
-          </Pressable>
-        ) : null}
         <TypingRow typing={typing} />
         <ProgressBubbles progress={progress} />
         {channelMeta?.channel.kind === "agent_dm" && channelMeta.channel.dm_can_post === false ? (
@@ -519,16 +508,6 @@ const useStyles = createThemedStyles(({ colors, surfaces }) => ({
   },
   dividerLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.red },
   dividerText: { color: colors.red, fontSize: typography.caption.fontSize, fontWeight: weight.bold },
-  jump: {
-    position: "absolute",
-    right: 16,
-    bottom: 130,
-    backgroundColor: colors.accent,
-    borderRadius: 18,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-  },
-  jumpText: { color: colors.onAccent, fontSize: typography.meta.fontSize, fontWeight: weight.bold },
   sheetBackdrop: {
     flex: 1,
     backgroundColor: colors.scrim,

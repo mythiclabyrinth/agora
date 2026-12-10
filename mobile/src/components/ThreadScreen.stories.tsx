@@ -54,3 +54,14 @@ export const UnnamedThread: Story = {
     },
   },
 };
+
+export const LongThread: Story = {
+  parameters: {
+    apiRoutes: {
+      ...routes,
+      "GET /api/channels/general/messages?limit=50&thread_id=43": {
+        messages: Array.from({ length: 40 }, (_, i) => ({ ...reply, id: 44 + i, text: `Release checklist update ${i + 1}` })),
+      },
+    },
+  },
+};

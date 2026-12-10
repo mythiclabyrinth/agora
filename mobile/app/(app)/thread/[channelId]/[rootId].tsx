@@ -8,6 +8,7 @@
    per-thread read acking while the viewer sits at the bottom, long-press
    star, and user mentions in the composer. */
 
+import { JumpToLatest, JUMP_RAIL_INSET } from "../../../../src/components/JumpToLatest";
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -24,7 +25,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { keys } from "@agora/core";
 import { useSendVoice, useTranscribeVoice } from "../../../../src/api/voice";
 import {
-  flattenMessages,
+  useJumpToLatest, flattenMessages,
   useChannelAgents,
   useGroups,
   useMarkThreadRead,
@@ -232,7 +233,9 @@ export default function ThreadScreen() {
 
   const listRef = useRef<FlashListRef<Row>>(null);
   // Threads have no "New" divider: a target, else the newest reply.
+  const jump = useJumpToLatest(threadAddressKey(channelId, rootId), thread, username || me?.username);
   const conversation = useConversationList({
+    onNearBottom: jump.onNearBottom,
     listRef,
     rows,
     latestId,
@@ -356,7 +359,11 @@ export default function ThreadScreen() {
             messages={sectionMessages}
             activeMessageId={conversation.activeSectionMessageId}
             onJump={conversation.onRailJump}
+            bottomInset={JUMP_RAIL_INSET}
           />
+          {jump.visible && <JumpToLatest label="Jump to newest reply" count={jump.count} onPress={() => {
+            conversation.jumpToLatest();
+          }} />}
         </View>
         <TypingRow typing={typing} />
         <ProgressBubbles progress={progress} />

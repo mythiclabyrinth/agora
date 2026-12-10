@@ -3,10 +3,11 @@
    the bottom (fresh open), while same-thread updates preserve the reader's
    place unless they're already at the bottom. */
 
+import { JumpToLatest, useScrollToLatest } from "./JumpToLatest";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flashMessage, useJump } from "../state/jump";
 import {
-  flattenMessages, useAgents, useChannelAgents, useClearMessages, useGroups, useMarkThreadRead, useMe,
+  useJumpToLatest, flattenMessages, useAgents, useChannelAgents, useClearMessages, useGroups, useMarkThreadRead, useMe,
   useMessage, useMessages, usePinMessage, usePins, useThreads, type Message,
 } from "@agora/core";
 import { slugify } from "../lib/mentions";
@@ -29,9 +30,10 @@ const AT_BOTTOM_PX = 40;
 const NEAR_TOP_PX = 400;
 const MAX_JUMP_PAGES = 10;
 
-function ThreadLog({ root, replies, isAdmin, mentions, hasOlder, loadingOlder, settled, pageCount, onLoadOlder }: {
+function ThreadLog({ root, replies, username, isAdmin, mentions, hasOlder, loadingOlder, settled, pageCount, onLoadOlder }: {
   root: Message;
   replies: Message[];
+  username?: string;
   isAdmin: boolean;
   mentions?: MentionIndex;
   hasOlder: boolean;
@@ -41,6 +43,8 @@ function ThreadLog({ root, replies, isAdmin, mentions, hasOlder, loadingOlder, s
   onLoadOlder: () => Promise<number>;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  const jump = useJumpToLatest(root.id, replies, username);
+  const { scrollingToEnd, scrollToLatest, scheduleFinish, finish } = useScrollToLatest(boxRef);
   const stickRef = useRef(true);
   const olderButtonRef = useRef<HTMLButtonElement | null>(null);
   const terminalRef = useRef<HTMLSpanElement>(null);
@@ -80,11 +84,19 @@ function ThreadLog({ root, replies, isAdmin, mentions, hasOlder, loadingOlder, s
     );
   };
 
+  const interruptJump = () => { scrollingToEnd.current = false; };
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    stickRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
-    if (box.scrollTop < NEAR_TOP_PX) loadOlder();
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
+    scheduleFinish();
+    jump.onNearBottom(near);
+    if (near && scrollingToEnd.current) {
+      scrollingToEnd.current = false;
+      box.scrollTop = box.scrollHeight;
+    }
+    stickRef.current = near || scrollingToEnd.current;
+    if (!scrollingToEnd.current && box.scrollTop < NEAR_TOP_PX) loadOlder();
   };
 
   // Absorb an older page without moving the reader; otherwise a fresh mount
@@ -114,16 +126,26 @@ function ThreadLog({ root, replies, isAdmin, mentions, hasOlder, loadingOlder, s
 
   useEffect(() => {
     if (!jumpTarget || jumpTarget.container !== "thread" || !boxRef.current) return;
+    scrollingToEnd.current = false;
     if (flashMessage(boxRef.current, jumpTarget.mid)) {
       stickRef.current = false;
       jumpClear();
     }
   }, [jumpTarget, replies.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const jumpToLatest = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    if (jumpTarget?.container === "thread") jumpClear();
+    anchorRef.current = null;
+    stickRef.current = true;
+    scrollToLatest(AT_BOTTOM_PX);
+  };
+
   return (
-    <div className="ago-log-wrap">
-      <div className="ago-log ago-thread-log" id="ago-thread-log" ref={boxRef}
-        data-root={root.id} onScroll={onScroll}>
+    <div className="ago-log-wrap" onWheelCapture={interruptJump} onPointerDownCapture={interruptJump} onKeyDownCapture={interruptJump}>
+      <div className="ago-log ago-thread-log" id="ago-thread-log" tabIndex={-1} ref={boxRef}
+        data-root={root.id} onScroll={onScroll} onScrollEnd={finish}>
         <MessageItem message={root} inThread isAdmin={isAdmin} mentions={mentions}
           onOpenThread={() => {}} />
         {/* Prefer the server total while never falling behind loaded replies. */}
@@ -142,6 +164,7 @@ function ThreadLog({ root, replies, isAdmin, mentions, hasOlder, loadingOlder, s
             onOpenThread={() => {}} />
         ))}
       </div>
+      {jump.visible && <JumpToLatest logRef={boxRef} label="Jump to newest reply" count={jump.count} onClick={jumpToLatest} />}
       <SectionRail boxRef={boxRef} messages={[root, ...replies]} />
     </div>
   );
@@ -318,7 +341,7 @@ export function ThreadPane() {
           <Icon name="x" />
         </button>
       </div>
-      <ThreadLog key={rootId} root={root} replies={replies} isAdmin={isAdmin} mentions={mentions}
+      <ThreadLog key={rootId} root={root} replies={replies} username={me?.username} isAdmin={isAdmin} mentions={mentions}
         hasOlder={!!q.hasNextPage} loadingOlder={q.isFetchingNextPage}
         settled={q.isSuccess}
         pageCount={q.data?.pages.length || 0}

@@ -2,9 +2,10 @@
    the "New" divider landed on when entering a channel with unreads, the
    jump-to-latest bar, and visible+focused+at-bottom mark-read. */
 
+import { JumpToLatest, useScrollToLatest } from "./JumpToLatest";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import {
-  flattenMessages, useGroups, useMarkRead, useMessages, type Message,
+  useJumpToLatest, flattenMessages, useGroups, useMarkRead, useMessages, type Message,
 } from "@agora/core";
 import { Icon } from "../lib/icons";
 import { type MentionIndex } from "../lib/mentions";
@@ -37,6 +38,8 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
 
   const boxRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
+  const jump = useJumpToLatest(channelId);
+  const { scrollingToEnd, scrollToLatest, scheduleFinish, finish } = useScrollToLatest(boxRef);
   const stickRef = useRef(true);           // was the user at the bottom pre-render?
   const landOnDividerRef = useRef(false);
   const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -61,6 +64,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
   const dividerChanRef = useRef<string | null>(null);
   if (dividerChanRef.current !== channelId) {
     dividerChanRef.current = channelId;
+    scrollingToEnd.current = false;
     dividerAfterRef.current = unread > 0 ? (channel?.last_read_id || 0) : null;
     landOnDividerRef.current = dividerAfterRef.current != null;
     stickRef.current = true;
@@ -101,12 +105,20 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
     );
   };
 
+  const interruptJump = () => { scrollingToEnd.current = false; };
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    stickRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
+    const near = box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX;
+    scheduleFinish();
+    jump.onNearBottom(near);
+    if (near && scrollingToEnd.current) {
+      scrollingToEnd.current = false;
+      box.scrollTop = box.scrollHeight;
+    }
+    stickRef.current = near || scrollingToEnd.current;
     if (stickRef.current) maybeMarkRead();
-    if (box.scrollTop < NEAR_TOP_PX) loadOlder();
+    if (!scrollingToEnd.current && box.scrollTop < NEAR_TOP_PX) loadOlder();
   };
 
   // Older page absorbed, initial land, then follow new messages while stuck to
@@ -126,6 +138,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
       landOnDividerRef.current = false;
       stickRef.current = false;
       box.scrollTop = Math.max(0, dividerRef.current.offsetTop - 8);
+      jump.onNearBottom(box.scrollHeight - box.scrollTop - box.clientHeight < AT_BOTTOM_PX);
     } else if (stickRef.current) {
       box.scrollTop = box.scrollHeight;
     }
@@ -144,6 +157,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
      history in until it appears (newest-first pages, so "next" = older). */
   useEffect(() => {
     if (!jumpTarget || jumpTarget.container !== "log" || !boxRef.current) return;
+    scrollingToEnd.current = false;
     if (flashMessage(boxRef.current, jumpTarget.mid)) {
       stickRef.current = false;
       jumpClear();
@@ -172,8 +186,12 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
 
   const jumpToLatest = () => {
     const box = boxRef.current;
-    if (box) box.scrollTop = box.scrollHeight;
+    if (!box) return;
+    if (jumpTarget?.container === "log") jumpClear();
+    anchorRef.current = null;
+    landOnDividerRef.current = false;
     stickRef.current = true;
+    scrollToLatest(AT_BOTTOM_PX);
     maybeMarkRead();
   };
 
@@ -213,8 +231,8 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
           <button className="lnk dim" onClick={() => markRead.mutate(null)}>Mark as read</button>
         </div>
       )}
-      <div className="ago-log-wrap">
-        <div className="ago-log" id="ago-log" ref={boxRef} onScroll={onScroll}>
+      <div className="ago-log-wrap" onWheelCapture={interruptJump} onPointerDownCapture={interruptJump} onKeyDownCapture={interruptJump}>
+        <div className="ago-log" id="ago-log" tabIndex={-1} ref={boxRef} onScroll={onScroll} onScrollEnd={finish}>
           {/* Mounted whenever older history exists, not just mid-fetch: toggling
               it per fetch changes the content height right as the reader scrolls
               up, which reads as a jump. The button is the keyboard-reachable
@@ -236,6 +254,7 @@ export function MessageLog({ channelId, isAdmin, mentions, onOpenThread }: {
             </div>
           )}
         </div>
+        {jump.visible && <JumpToLatest logRef={boxRef} label="Jump to newest message" count={unread} onClick={jumpToLatest} />}
         <SectionRail boxRef={boxRef} messages={messages as Message[]} />
       </div>
     </>

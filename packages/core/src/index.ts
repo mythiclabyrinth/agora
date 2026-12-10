@@ -46,3 +46,4 @@ export * from "./lib/jarvis";
 export * from "./notifications/actions";
 
 export * from "./lib/agentUsage";
+export * from "./lib/useJumpToLatest";

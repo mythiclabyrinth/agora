@@ -138,6 +138,10 @@ export function useFollowLatest(
     onMomentumScrollBegin,
     onMomentumScrollEnd,
     onProgrammaticScroll,
+    onJumpToLatest: () => {
+      atEnd.current = null;
+      following.current = true;
+    },
     onJumpAway,
     onContentSizeChange,
   };

@@ -209,6 +209,11 @@ export function useConversationList({
     /** Everything programmatic stops: the landing (and its paging) and any
         section jump. For user actions that take the scroll position over. */
     cancelJumps,
+    jumpToLatest: () => {
+      cancelJumps();
+      follow.onJumpToLatest();
+      listRef.current?.scrollToEnd({ animated: true });
+    },
     onRailJump,
     onViewportLayout,
     listProps: {

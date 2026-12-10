@@ -120,6 +120,24 @@ describe("useConversationList", () => {
     h.unmount();
   });
 
+  it("lets the latest button take over a rail jump and resumes following at the bottom", () => {
+    const h = mount({ rows: rowsFor(101, 150) });
+    h.listLoaded();
+    act(() => h.hook.onRailJump(110));
+    act(() => h.hook.jumpToLatest());
+    expect(h.list.scrollToEnd).toHaveBeenLastCalledWith({ animated: true });
+    // A page arrives before the animation reaches its old destination.
+    act(() => h.hook.listProps.onContentSizeChange());
+    act(() => jest.advanceTimersByTime(100));
+    expect(h.list.scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
+    h.scroll(true);
+    expect(h.onNearBottom).toHaveBeenLastCalledWith(true);
+    act(() => h.hook.listProps.onContentSizeChange());
+    act(() => jest.advanceTimersByTime(100));
+    expect(h.list.scrollToEnd).toHaveBeenLastCalledWith({ animated: false });
+    h.unmount();
+  });
+
   function mount(initial: Props = {}, offset = 0) {
     const list = {
       scrollToIndex: jest.fn(),
