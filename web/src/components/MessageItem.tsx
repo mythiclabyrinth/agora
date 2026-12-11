@@ -310,7 +310,7 @@ export function MessageItem({ message: m, inThread, isAdmin, mentions, onOpenThr
     </div>
   );
 
-  return <><div className={`ago-msg-row ${mine ? "is-mine" : "is-peer"} ${grouped && !pinned && !starred && !onTldr && !m.meta?.edited_at && !m.meta?.scheduled ? "grouped" : ""}`}>
+  return <><div className={`ago-msg-row ${mine ? "is-mine" : "is-peer"} ${mine && m.meta?.scheduled ? "is-scheduled" : ""} ${grouped && !pinned && !starred && !onTldr && !m.meta?.edited_at && !m.meta?.scheduled ? "grouped" : ""}`}>
     {m.author_type === "agent" ? <AgentAvatar agentId={m.author_id} context={{ channelId: m.channel_id, threadId: inThread ? m.thread_id ?? m.id : null }} /> : (
       <span className={`ago-av ago-person-avatar ${mine ? "mine" : ""}`} aria-hidden="true">
         {(m.author_name || m.author_id).slice(0, 2).toUpperCase()}

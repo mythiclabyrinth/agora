@@ -12,7 +12,7 @@ import {
   type Message,
 } from "@agora/core";
 
-import { createThemedStyles } from "../lib/useTheme";
+import { createThemedStyles, useAppTheme } from "../lib/useTheme";
 
 export const MAX_VISIBLE_SECTION_DOTS = 12;
 const SECTION_DOT_PITCH = 26;
@@ -326,6 +326,7 @@ export function useSectionJump({
 }
 
 export function SectionRail({
+  username,
   messages,
   activeMessageId,
   onJump,
@@ -335,12 +336,14 @@ export function SectionRail({
   activeMessageId: number | null;
   onJump: (messageId: number) => void;
   bottomInset?: number;
+  username?: string;
 }) {
   const styles = useStyles();
   const [maxVisible, setMaxVisible] = useState(MAX_VISIBLE_SECTION_DOTS);
+  const { colors } = useAppTheme();
   const agents = useAgents().data;
   const agentColors = useMemo(() => agentRailColors(agents || []), [agents]);
-  const sections = useMemo(() => conversationSections(messages, agentColors), [messages, agentColors]);
+  const sections = useMemo(() => conversationSections(messages, agentColors, username), [messages, agentColors, username]);
   const active = activeSectionIndex(sections, activeMessageId);
   const visible = visibleSectionWindow(sections, active, maxVisible);
 
@@ -359,13 +362,13 @@ export function SectionRail({
           <Pressable
             key={section.mid}
             accessibilityRole="button"
-            accessibilityLabel={`Jump to: ${section.label}${agentColor ? " (agent)" : ""}`}
+            accessibilityLabel={`Jump to: ${section.label}${section.ownScheduled ? " (scheduled)" : agentColor ? " (agent)" : ""}`}
             accessibilityState={{ selected }}
             hitSlop={{ top: 3, bottom: 3, left: 6, right: 6 }}
             onPress={() => onJump(section.mid)}
             style={styles.slot}
           >
-            <View style={[styles.dot, selected && styles.dotActive, agentDotStyle(agentColor, selected)]} />
+            <View style={[styles.dot, selected && styles.dotActive, agentDotStyle(section.ownScheduled ? colors.amber : agentColor, selected)]} />
           </Pressable>
         );
       })}

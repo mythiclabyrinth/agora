@@ -775,8 +775,9 @@ button.ago-sched-thread:hover { color: var(--a1); }
 .ago-star-btn.starred { opacity: 1; color: var(--amber); }
 .ago-head-actions .ago-star-toggle.active, .ago-star-toggle:hover { color: var(--amber); border-color: var(--amber); }
 .ago-flash { animation: agoFlash 1.6s ease; }
+.ago-msg-row.is-scheduled .ago-flash { --jump-ring: rgb(var(--accent-rgb)); }
 @keyframes agoFlash {
-  0%, 60% { box-shadow: 0 0 0 2px var(--amber); background-color: rgba(var(--warning-rgb),.12); }
+  0%, 60% { box-shadow: 0 0 0 2px var(--jump-ring, var(--amber)); background-color: rgba(var(--warning-rgb),.12); }
   100% { box-shadow: none; }
 }
 
@@ -1030,10 +1031,11 @@ button.ago-sched-thread:hover { color: var(--a1); }
   opacity: 1; background: var(--a2); transform: scale(1.4);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb),.18);
 }
-.ago-rail-dot.agent {
+.ago-rail-dot.scheduled { --rail-c: var(--amber); }
+.ago-rail-dot.scheduled, .ago-rail-dot.agent {
   background: transparent; border: 1.5px solid var(--rail-c); opacity: 1;
 }
-.ago-rail-dot.agent.active {
+.ago-rail-dot.scheduled.active, .ago-rail-dot.agent.active {
   background: var(--rail-c); border-color: var(--rail-c);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--rail-c) 28%, transparent);
 }
@@ -3313,6 +3315,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .ago-msg-row .bubble.ago-bubble { padding: 12px 16px; border: 1px solid var(--border); background: var(--message); border-radius: 3px 14px 14px; line-height: 1.65; }
 .ago-msg-row.is-mine { width: min(88%, 960px); }
 .ago-msg-row.is-mine .bubble.ago-bubble { background: var(--message-own); border-color: rgba(var(--accent-rgb),.18); border-radius: 14px 3px 14px 14px; }
+.ago-msg-row.is-scheduled .bubble.ago-bubble { background: rgba(var(--warning-rgb),.12); border-color: rgba(var(--warning-rgb),.4); }
+.ago-msg-row.is-scheduled .ago-scheduled-mark { color: var(--amber); }
 .ago-msg-row .who { margin-bottom: 7px; }
 .ago-msg-row .who .bubble-ts { font-size: 10px; margin-left: 5px; }
 .ago-replies { color: var(--accent-text); font-weight: 600; }

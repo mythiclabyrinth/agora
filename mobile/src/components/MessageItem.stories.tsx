@@ -126,3 +126,7 @@ export const ThreadReply: Story = {
     },
   },
 };
+
+export const CurrentUserScheduled: Story = {
+  args: { message: { ...fixtureRootMessage, text: "Daily project update", meta: { scheduled: true } } },
+};
