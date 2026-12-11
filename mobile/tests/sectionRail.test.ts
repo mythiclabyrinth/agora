@@ -1,4 +1,5 @@
 import React from "react";
+import { themes } from "../src/lib/theme";
 import TestRenderer, { act } from "react-test-renderer";
 import { AppState, StyleSheet } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -51,7 +52,7 @@ function render(messages: Message[], activeMessageId: number | null, onJump = je
     tree = TestRenderer.create(
       React.createElement(QueryClientProvider, { client: queryClient },
         React.createElement(ApiProvider, { client: api },
-          React.createElement(SectionRail, { messages, activeMessageId, onJump }),
+          React.createElement(SectionRail, { messages, activeMessageId, onJump, username: "alice" }),
         ),
       ),
     );
@@ -68,6 +69,23 @@ const dots = (tree: TestRenderer.ReactTestRenderer) =>
   );
 
 describe("SectionRail", () => {
+  it("outlines my scheduled dot, fills it when selected and jumps to its original message", () => {
+    const old = { ...message(1, "user"), meta: { scheduled: true } };
+    const rows = [old, { ...old, id: 2, author_id: "bob" }, message(3, "user")];
+    for (const active of [3, 1]) {
+      const { tree, onJump } = render(rows, active);
+      const buttons = dots(tree);
+      expect(buttons[0].props.accessibilityLabel).toMatch(/ \(scheduled\)$/);
+      const styles = buttons.map(button => StyleSheet.flatten(button.findAll(n =>
+        [7, 9].includes(StyleSheet.flatten(n.props.style)?.width))[0].props.style));
+      const amber = themes.dark.colors.amber;
+      expect(active === 1 ? styles[0].backgroundColor : styles[0].borderColor).toBe(amber);
+      expect(styles.slice(1).some(s => s.backgroundColor === amber || s.borderColor === amber)).toBe(false);
+      const first = tree.root.findAll(n => n.props.accessibilityRole === "button" && n.props.onPress)[0];
+      act(() => first.props.onPress());
+      expect(onJump).toHaveBeenCalledWith(old.id);
+    }
+  });
   it("shows a marked agent as an outlined ring and fills it when selected", () => {
     const agents = [{ id: "helper", rail_marker: true }] as AgentInfo[];
     const color = agentRailColors(agents).get("helper");

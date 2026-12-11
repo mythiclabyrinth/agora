@@ -378,6 +378,7 @@ export default function ChannelScreen() {
           }
           />
           <SectionRail
+            username={username}
             messages={chronological}
             activeMessageId={conversation.activeSectionMessageId}
             onJump={conversation.onRailJump}

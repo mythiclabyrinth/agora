@@ -138,12 +138,15 @@ export function sortSchedulesByTime(items: Schedule[]): Schedule[] {
   });
 }
 
-/** Tag for a message a schedule posted: "Scheduled", or "Scheduled · written
-    by <agent>" when an agent wrote its words (it posts as the owner, so
-    readers should know who actually drafted it). */
+/** The Scheduled label, with writer credit when an agent drafted the message. */
 export function scheduledLabel(meta: MessageMeta | null | undefined): string {
+  return `Scheduled${scheduledWriterSuffix(meta)}`;
+}
+
+/** Returns " · written by X" for an agent-drafted message, or an empty string. */
+export function scheduledWriterSuffix(meta: MessageMeta | null | undefined): string {
   const writer = meta?.written_by_agent_name || meta?.written_by_agent;
-  return writer ? `Scheduled · written by ${writer}` : "Scheduled";
+  return writer ? ` · written by ${writer}` : "";
 }
 
 /** Longer hover/accessibility text for the same tag. */

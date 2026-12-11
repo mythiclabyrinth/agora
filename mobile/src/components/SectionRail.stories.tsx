@@ -4,6 +4,7 @@ import type { Meta, StoryObj } from "@storybook/react-native";
 import {
   fixtureAgentMessage,
   fixtureAgents,
+  fixtureMe,
   fixtureRootMessage,
 } from "@agora/core/testing/fixtures";
 import type { Message } from "@agora/core";
@@ -28,6 +29,7 @@ function Surface({ messages = turns, initialActiveId }: { messages?: Message[]; 
       </Text>
       <Text style={styles.copy}>Selected message: {active ?? "none"}</Text>
       <SectionRail
+        username={fixtureMe.username}
         messages={messages}
         activeMessageId={active}
         onJump={setActive}
@@ -83,6 +85,7 @@ export const AgentThread: Story = {
       { ...fixtureAgentMessage, id: 301, thread_id: 300, text: "Codex reply" },
       { ...fixtureAgentMessage, id: 302, thread_id: 300, author_id: "claude", author_name: "Claude", text: "Claude reply" },
       { ...fixtureRootMessage, id: 303, thread_id: 300, text: "Human follow-up" },
+      { ...fixtureRootMessage, id: 304, thread_id: 300, text: "Scheduled update", meta: { scheduled: true } },
     ]} />
   ),
 };

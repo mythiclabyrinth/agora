@@ -356,6 +356,7 @@ export default function ThreadScreen() {
           }
           />
           <SectionRail
+            username={username}
             messages={sectionMessages}
             activeMessageId={conversation.activeSectionMessageId}
             onJump={conversation.onRailJump}

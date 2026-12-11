@@ -7,6 +7,7 @@ export interface ConversationSection {
   mid: number;
   label: string;
   agentId?: string;
+  ownScheduled?: true;
 }
 
 // Distinct hues that stay legible as small outlined dots on light and dark surfaces.
@@ -52,6 +53,7 @@ function firstLine(text: string, max = 64): string {
 export function conversationSections(
   messages: Message[],
   agentColors: ReadonlyMap<string, string> = new Map(),
+  username?: string | null,
 ): ConversationSection[] {
   const sections: ConversationSection[] = [];
   for (const message of messages) {
@@ -60,6 +62,8 @@ export function conversationSections(
       const who = message.author_name || message.author_id;
       const body = firstLine(message.text);
       sections.push({ mid: message.id, label: body ? `${who}: ${body}` : who,
+        ...(username && message.author_type === "user" && message.author_id === username && message.meta?.scheduled
+          ? { ownScheduled: true as const } : {}),
         ...(markedAgent ? { agentId: message.author_id } : {}) });
     }
   }

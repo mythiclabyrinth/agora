@@ -133,3 +133,42 @@ export const AgentThread: Story = {
     expect(getComputedStyle(dots[2]).backgroundColor).toBe(cssRgb(expectedAgentColors.get("claude")!));
   },
 };
+
+const scheduledRows: Message[] = [
+  { ...fixtureRootMessage, text: "I posted this update myself." },
+  { ...fixtureRootMessage, id: 43, text: "My daily scheduled update", meta: { scheduled: true } },
+  { ...fixtureRootMessage, id: 44, author_id: "alice", author_name: "Alice", text: "Alice’s scheduled update", meta: { scheduled: true } },
+  ...agentThread,
+];
+
+function scheduledStory(theme: "light" | "dark"): Story {
+  return {
+    args: { messages: scheduledRows, viewportHeight: 340 },
+    parameters: { appearance: theme, apiRoutes: { "GET /api/agents": { agents: markedAgents } } },
+    play: async ({ canvasElement }) => {
+      const dot = await waitFor(() => {
+        const el = canvasElement.querySelector<HTMLButtonElement>(".ago-rail-dot.scheduled");
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      const [manual, own, peer] = Array.from(canvasElement.querySelectorAll<HTMLElement>(".ago-bubble"));
+      const rgb = theme === "dark" ? "251, 191, 36" : "143, 100, 0";
+      expect(getComputedStyle(own).backgroundColor).toBe(`rgba(${rgb}, 0.12)`);
+      expect(getComputedStyle(own).borderTopColor).toBe(`rgba(${rgb}, 0.4)`);
+      for (const neighbour of [manual, peer]) {
+        expect(getComputedStyle(neighbour).backgroundColor).not.toBe(getComputedStyle(own).backgroundColor);
+      }
+      expect(getComputedStyle(own.querySelector(".ago-scheduled-mark")!).color).toBe(`rgb(${rgb})`);
+      expect(canvasElement.querySelectorAll(".ago-rail-dot.scheduled")).toHaveLength(1);
+      expect(dot.title).toContain(`${scheduledRows[1].text} (scheduled)`);
+      expect(dot).toHaveAccessibleName(`Jump to: ${dot.title}`);
+      expect(getComputedStyle(dot).borderTopColor).toBe(`rgb(${rgb})`);
+      await userEvent.click(dot);
+      await waitFor(() => expect(dot).toHaveAttribute("aria-current", "true"));
+      expect(getComputedStyle(dot).backgroundColor).toBe(`rgb(${rgb})`);
+    },
+  };
+}
+
+export const ScheduledDark = scheduledStory("dark");
+export const ScheduledLight = scheduledStory("light");

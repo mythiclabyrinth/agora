@@ -322,8 +322,30 @@ async function main() {
     await row.waitFor({ state: "detached", timeout: 8000 });
     if ((await api("/api/schedules?status=done")).items.some(s => s.id === id)) throw new Error("still listed after delete");
     const posted = (await api(`/api/channels/${SEED.schedChannel}/messages?limit=100`)).messages
-      .some(m => m.text === "parity finished schedule");
+      .find(m => m.meta?.schedule_id === id);
     if (!posted) throw new Error("the message it posted should stay");
+    await page.goto(BASE + `/g/${SEED.schedGroup}/c/${SEED.schedChannel}`);
+    const bubble = page.locator(`.ago-msg-row.is-scheduled [data-mid="${posted.id}"]`);
+    await bubble.waitFor();
+    await page.locator(".ago-rail-dot.scheduled")
+      .and(page.getByRole("button", { name: /Jump to: .*parity finished schedule/ })).first().waitFor();
+    const flashVisible = await bubble.evaluate(async el => {
+      const accent = getComputedStyle(el).getPropertyValue("--accent-rgb").trim().split(/\s*,\s*/).join(", ");
+      const restingShadow = getComputedStyle(el).boxShadow;
+      el.classList.add("ago-flash");
+      try {
+        const animation = el.getAnimations().find(a => a.animationName === "agoFlash");
+        if (!animation) return false;
+        await animation.ready;
+        animation.pause();
+        animation.currentTime = 200;
+        const ring = getComputedStyle(el).boxShadow;
+        return ring !== restingShadow && ring.includes(`rgb(${accent})`) && ring.includes("2px");
+      } finally {
+        el.classList.remove("ago-flash");
+      }
+    });
+    if (!flashVisible) throw new Error("missing jump highlight on the saved scheduled message");
   });
 
   await check("sidebar: group renders, expands, channel selects", async () => {

@@ -8,8 +8,8 @@ import { Pin, Star } from "lucide-react-native";
 import type { Session } from "@agora/core";
 import { FEATURES } from "@agora/core";
 import type { Message } from "@agora/core";
-import { fmtLastReply, fmtLastReplyFull, fmtTs, scheduledLabel, scheduledTitle, validLastReplyTs } from "@agora/core";
-import { typography, weight, radii, space } from "../lib/theme";
+import { fmtLastReply, fmtLastReplyFull, fmtTs, scheduledWriterSuffix, scheduledTitle, validLastReplyTs } from "@agora/core";
+import { tint, typography, weight, radii, space } from "../lib/theme";
 import { createThemedStyles, useAppTheme } from "../lib/useTheme";
 import { useSession } from "../state/session";
 import { tldrOf, useTldrView } from "@agora/core";
@@ -172,7 +172,7 @@ export function MessageItem({
   if (mine) {
     return (
       <View style={[styles.row, styles.rowMine]}>
-        <View style={[styles.bubble, styles.bubbleMine, threadMinWidth]}>
+        <View style={[styles.bubble, styles.bubbleMine, message.meta?.scheduled && styles.bubbleScheduled, threadMinWidth]}>
           {pressBackdrop}
           <MdText text={body} onPressIn={pressIn} onPress={openThread} onLongPress={longPress} />
           <ArtifactList artifacts={message.meta?.artifacts} />
@@ -191,7 +191,7 @@ export function MessageItem({
             <View style={styles.reactions}><Reactions message={message} /></View>
             <View style={styles.foot}>
               {flags}
-              <Text maxFontSizeMultiplier={1.3} style={styles.ts} accessibilityLabel={message.meta?.scheduled ? `${scheduledTitle(message.meta)}, ${fmtTs(message.ts)}` : undefined}>{message.meta?.scheduled ? `${scheduledLabel(message.meta).replace(/^Scheduled/, "scheduled")} · ` : ""}{message.meta?.edited_at ? "edited · " : ""}{fmtTs(message.ts)}</Text>
+              <Text maxFontSizeMultiplier={1.3} style={styles.ts} accessibilityLabel={message.meta?.scheduled ? `${scheduledTitle(message.meta)}, ${fmtTs(message.ts)}` : undefined}>{message.meta?.scheduled && <><Text style={styles.scheduledLabel}>scheduled</Text>{scheduledWriterSuffix(message.meta)} · </>}{message.meta?.edited_at ? "edited · " : ""}{fmtTs(message.ts)}</Text>
             </View>
           </View>
           {threadFoot}
@@ -223,7 +223,7 @@ export function MessageItem({
             ) : null}
           </Text>
           {flags}
-          <Text maxFontSizeMultiplier={1.3} style={styles.ts} accessibilityLabel={message.meta?.scheduled ? `${scheduledTitle(message.meta)}, ${fmtTs(message.ts)}` : undefined}>{message.meta?.scheduled ? `${scheduledLabel(message.meta).replace(/^Scheduled/, "scheduled")} · ` : ""}{message.meta?.edited_at ? "edited · " : ""}{fmtTs(message.ts)}</Text>
+          <Text maxFontSizeMultiplier={1.3} style={styles.ts} accessibilityLabel={message.meta?.scheduled ? `${scheduledTitle(message.meta)}, ${fmtTs(message.ts)}` : undefined}>{message.meta?.scheduled ? `scheduled${scheduledWriterSuffix(message.meta)} · ` : ""}{message.meta?.edited_at ? "edited · " : ""}{fmtTs(message.ts)}</Text>
         </View>
         <MdText text={body} onPressIn={pressIn} onPress={openThread} onLongPress={longPress} />
         <ArtifactList artifacts={message.meta?.artifacts} />
@@ -268,6 +268,8 @@ const useStyles = createThemedStyles(({ colors }) => ({
     paddingVertical: 11,
     gap: space.xs,
   },
+  bubbleScheduled: { backgroundColor: tint(colors.amber, 0.12), borderColor: tint(colors.amber, 0.4) },
+  scheduledLabel: { color: colors.amber },
   bubbleMine: {
     backgroundColor: colors.ownMessage,
     borderWidth: 1,

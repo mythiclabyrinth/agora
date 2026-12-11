@@ -12,6 +12,8 @@ jest.mock(
 );
 
 import React from "react";
+import { themes, tint, type AppTheme } from "../src/lib/theme";
+import { AppThemeContext } from "../src/lib/useTheme";
 import TestRenderer, { act } from "react-test-renderer";
 import { ScrollView, StyleSheet, Text } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -54,6 +56,7 @@ function render(
   m: Message,
   onLongPress?: (msg: Message) => void,
   onOpenThread?: (msg: Message) => void,
+  theme: AppTheme = themes.dark,
 ) {
   let tree!: TestRenderer.ReactTestRenderer;
   act(() => {
@@ -66,12 +69,12 @@ function render(
         React.createElement(
           ApiProvider,
           { client: new ApiClient(session) },
-          React.createElement(MessageItem, {
+          React.createElement(AppThemeContext.Provider, { value: theme }, React.createElement(MessageItem, {
             session,
             message: m,
             onLongPress,
             onOpenThread,
-          }),
+          })),
         ),
       ),
     );
@@ -342,4 +345,18 @@ test("your own message keeps its reactions and time on one row", () => {
   expect(plainRow.findAll(node => typeof node.props.accessibilityLabel === "string"
     && node.props.accessibilityLabel.includes("reacted with"))).toHaveLength(0);
   expect(plainRow.findAll(hasStamp).length).toBeGreaterThan(0);
+});
+
+it.each(["dark", "light"] as const)("uses the %s amber palette only for my scheduled message", theme => {
+  act(() => useSession.setState({ username: "alice" }));
+  const palette = themes[theme];
+  for (const [author, scheduled, ownScheduled] of [
+    ["alice", true, true], ["alice", false, false], ["bob", true, false],
+  ] as const) {
+    const row = render({ ...message("Daily update"), author_id: author, meta: { scheduled } }, undefined, undefined, palette);
+    const styles = row.root.findAll(n => typeof n.type === "string").map(n => StyleSheet.flatten(n.props.style));
+    expect(styles.some(s => s?.backgroundColor === tint(palette.colors.amber, 0.12) && s.borderColor === tint(palette.colors.amber, 0.4))).toBe(ownScheduled);
+    expect(styles.some(s => s?.color === palette.colors.amber)).toBe(ownScheduled);
+    act(() => row.unmount());
+  }
 });
