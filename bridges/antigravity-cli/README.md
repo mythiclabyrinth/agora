@@ -57,7 +57,7 @@ computer. Keep the computer awake and the bridge running for remote access.
 | `/worktree list` | List worktrees managed by this agent |
 | `/worktrees` | List worktrees managed by this bridge |
 | `/models` | Run `agy models` to list the models available to your Google account |
-| `/model <alias \| id \| default>` | Store a model override; aliases: `argon`, `flash`, `opus`, `sonnet`, `gptoss` |
+| `/model <alias \| id \| default>` | Store a model override; aliases: `carbon`, `neon`, `helium`, `orchestrator`, `opus`, `sonnet` |
 | `/effort <low \| medium \| high \| xhigh \| max \| default>` | Store a reasoning-effort override |
 | `/mode <plan \| ask \| agent \| force \| default>` | Select read-only or editing behavior |
 | `/tldr <on \| off \| default>` | Toggle short summaries for long replies |
@@ -66,11 +66,16 @@ computer. Keep the computer awake and the bridge running for remote access.
 | `/status` | Show the folder, conversation id, model, effort, mode, TL;DR and worktree |
 | `/commands` | Show the command list |
 
-Model ids come from `/models` (for example `gemini-3.8-flash-low`). A bare
-family id such as `gemini-3.8-flash` uses its default effort; `/effort` picks
-another. Antigravity rejects a model it does not know, or an effort the model
-lacks (including a `-low` id combined with `/effort high`), and the bridge
-posts that error.
+Model ids come from `/models` (for example `gemini-helium-low`). A bare
+family id such as `gemini-helium` uses its default effort; `/effort` picks
+another. Antigravity rejects an effort the model lacks (including a `-low` id
+combined with `/effort high`), and the bridge posts that error.
+
+Google retires whole model families (agy 1.6 dropped Argon, 3.8 Flash and
+GPT-OSS). When a channel's saved `/model` is no longer offered, the bridge
+clears it, reruns the turn on the default model and says so in the reply. If
+the default itself is retired, set `ANTIGRAVITY_MODEL` to a current id and
+restart the bridge.
 
 ## Modes
 
@@ -169,7 +174,7 @@ All options are available through `--help`. Common environment variables:
 when set in the process environment, before that file is loaded),
 `AGENT_ID` (default `antigravity-cli`) / `AGENT_NAME` (default `Antigravity`),
 `AGENT_AVATAR`, `ANTIGRAVITY_BIN` (default `agy`; `~/.local/bin/agy` is found
-even when a service has a minimal `PATH`), `ANTIGRAVITY_MODEL` (default `gemini-4-argon`),
+even when a service has a minimal `PATH`), `ANTIGRAVITY_MODEL` (default `gemini-4-carbon`),
 `ANTIGRAVITY_EFFORT`, `ANTIGRAVITY_MODE` (default `agent`),
 `ANTIGRAVITY_ARGS`, `ANTIGRAVITY_ALLOWED_ROOTS`, `ANTIGRAVITY_AUTO_WORKTREE`,
 `ANTIGRAVITY_ALLOW_FORCE`, `ANTIGRAVITY_TLDR` (`1` enables short summaries by

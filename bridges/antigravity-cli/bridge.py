@@ -642,19 +642,31 @@ def normalize_model(raw: str) -> str | None:
 # Short names for each model family. agy resolves a bare family id to its
 # default effort tier; `/effort` (or an exact `-low`/`-high` id from /models)
 # picks another. Anything not listed is still reachable with /model <id>.
+# Google retires families outright (Argon, 3.8 Flash and GPT-OSS went in
+# agy 1.6), so a retired id is caught at run time and falls back to the
+# default (see run_agent) rather than breaking the channel.
 MODEL_ALIASES = {
-    "argon": "gemini-4-argon",
-    "flash": "gemini-3.8-flash",
+    "carbon": "gemini-4-carbon",
+    "neon": "gemini-4-neon",
+    "helium": "gemini-helium",
+    "orchestrator": "gemini-pro-orchestrator",
     "opus": "claude-opus-5-5",
     "sonnet": "claude-sonnet-5-5",
-    "gptoss": "gpt-oss-120b",
-    "gpt-oss": "gpt-oss-120b",
 }
 
 
 # Pinned rather than left to agy so the bridge stays on Gemini even if agy's
-# own default moves to another family.
-DEFAULT_MODEL = "gemini-4-argon"
+# own default moves to another family. Carbon is Google's most capable tier.
+DEFAULT_MODEL = "gemini-4-carbon"
+
+
+def is_unknown_model_error(text: str) -> bool:
+    """agy's error when --model names a model it no longer offers."""
+    return "not recognized as a known model" in (text or "")
+
+
+class UnknownModel(Exception):
+    """agy rejected the --model id; run_agent retries once on the default."""
 
 
 def resolve_model(raw: str) -> str | None:
@@ -723,7 +735,7 @@ HELP = """Bridge commands (anything else is sent to the bound Antigravity conver
 /worktree [show] - show this thread's worktree; /worktree list - list tracked worktrees; /worktree remove [shared|force] - delete it
 /worktrees - list every tracked worktree
 /models - list models available to your Google account
-/model <alias|id|default> - set the model for this channel (aliases: argon, flash, opus, sonnet, gptoss)
+/model <alias|id|default> - set the model for this channel (aliases: carbon, neon, helium, orchestrator, opus, sonnet)
 /effort <low|medium|high|xhigh|max|default> - set the reasoning effort for this channel
 /mode <plan|ask|agent|force|default> - set Antigravity's execution mode
 /tldr <on|off|default> - add a toggleable short summary to long replies
@@ -1378,6 +1390,7 @@ class Bridge:
         self.pending_deletes: dict[int, None] = {}
         self.deleted_thread_roots: dict[int, None] = {}
         self.active_message_ids: set[int] = set()
+        self.fallback_notes: dict[str, str] = {}
         # In-flight lifecycle reaction per inbound message id, so a new stage
         # (👀 → ✅) replaces the previous emoji instead of stacking.
         self._reactions: dict[int, str] = {}
@@ -2705,6 +2718,7 @@ class Bridge:
                         binding["_fork_seeded"] = True
                     reply = await self.run_agent(key, batch_frame, binding, batch_text)
                     if is_fork and self.bindings.get(key) is not binding:
+                        getattr(self, "fallback_notes", {}).pop(key, None)
                         self.post(batch_frame, "The thread conversation changed while I was answering; that in-progress answer was discarded.")
                         for queued in entries:
                             self.clear_reaction(queued["frame"])
@@ -2714,6 +2728,10 @@ class Bridge:
                     if not reply.startswith("(agent error)") and not is_command:
                         reply = await self._serve_asks(
                             key, batch_frame, binding, reply, [q["frame"] for q in entries])
+                    note = getattr(self, "fallback_notes", {}).pop(key, None)
+                    if note:
+                        reply = (f"{reply}\n\n{note}" if reply.startswith("(agent error)")
+                                 else (f"{note}\n\n{reply}" if reply.strip() else note))
                     if reply.startswith("(agent error)"):
                         # A failed turn that still created a conversation keeps
                         # the thread on it, like a timeout or crash does.
@@ -2790,6 +2808,7 @@ class Bridge:
                     for queued in entries:
                         self.clear_reaction(queued["frame"])
                 self.active_message_ids.difference_update(active_ids)
+                getattr(self, "fallback_notes", {}).pop(key, None)
                 entries = self._claim_pending_turns(key)
         finally:
             self.busy.discard(key)
@@ -3000,13 +3019,22 @@ class Bridge:
         a normal reply. Each kind keeps its own per-turn cap; every pass either
         uses up some of a cap or returns a non-ask fallback, so this ends."""
         budget: dict = {}
-        while True:
-            if self._parse_history_ask(reply) is not None:
-                reply = await self._serve_history_asks(key, frame, binding, reply, budget)
-            elif parse_schedule_ask(reply) is not None:
-                reply = await self._serve_schedule_asks(key, frame, binding, reply, frames, budget)
-            else:
-                return reply
+        try:
+            while True:
+                if self._parse_history_ask(reply) is not None:
+                    reply = await self._serve_history_asks(key, frame, binding, reply, budget)
+                elif parse_schedule_ask(reply) is not None:
+                    reply = await self._serve_schedule_asks(key, frame, binding, reply, frames, budget)
+                else:
+                    note = getattr(self, "fallback_notes", {}).pop(key, None)
+                    if note:
+                        if reply.startswith("(agent error)"):
+                            return f"{reply}\n\n{note}"
+                        return f"{note}\n\n{reply}" if reply.strip() else note
+                    return reply
+        except BaseException:
+            getattr(self, "fallback_notes", {}).pop(key, None)
+            raise
 
     async def _serve_schedule_asks(self, key: str, frame: dict, binding: dict,
                                    reply: str, frames: list[dict] | None = None,
@@ -3215,17 +3243,71 @@ class Bridge:
         return mode
 
     async def run_agent(self, key: str, frame: dict, binding: dict, text: str) -> str:
+        """Run one turn; a channel model agy no longer offers falls back once.
+
+        Google retires whole model families, so a saved /model override can
+        stop working overnight. Rather than failing every turn until someone
+        notices, drop the stale override, rerun on the bridge default and say
+        so in the reply.
+        """
         if not self.agent_bin:
             raise RuntimeError(AGY_NOT_FOUND)
         if text.strip() == "/compact":
             return await self._run_compact(key, binding)
-        prompt, extra_args, tmpdir = await asyncio.to_thread(self._stage_attachments, frame, text)
-        roster_prefix, roster_note = roster_prompt(frame, binding, text)
-        prompt = roster_prefix + prompt
-        if key in self.stop_requested:
-            self.stop_requested.discard(key)
+        staged_prompt, extra_args, tmpdir = await asyncio.to_thread(
+            self._stage_attachments, frame, text)
+        try:
+            try:
+                return await self._run_agent_once(
+                    key, frame, binding, text, staged_prompt, extra_args, tmpdir)
+            except UnknownModel as e:
+                stale = normalize_model(binding.get("model"))
+                if not stale or stale == self.default_model:
+                    return (f"(agent error) The model {e} is no longer offered by Antigravity. "
+                            "Set ANTIGRAVITY_MODEL to a current id from /models and restart the bridge.")
+                log(f"model {stale} retired; falling back to {self.default_model or 'agy default'}")
+                binding.pop("model", None)
+                if self.bindings.get(key) is binding:
+                    self._save_state()
+                note = (f"(Model {stale} is no longer offered by Antigravity, so this channel "
+                        f"now uses {self.default_model or 'the Antigravity default'}. "
+                        "Run /models to pick another.)")
+                try:
+                    reply = await self._run_agent_once(
+                        key, frame, binding, text, staged_prompt, extra_args, tmpdir)
+                except UnknownModel as e2:
+                    return (f"(agent error) Model {stale} is no longer offered by Antigravity "
+                            f"(cleared from this channel), and the default model {e2} is no longer "
+                            "offered either. Set ANTIGRAVITY_MODEL to a current id from /models and restart the bridge.")
+                if reply.startswith("(agent error)"):
+                    return f"{reply}\n\n{note}"
+                if self._parse_history_ask(reply) is not None or parse_schedule_ask(reply) is not None:
+                    # Keep the sentinel intact for _serve_asks, which attaches
+                    # the fallback notice once the turn settles on a real reply.
+                    notes = getattr(self, "fallback_notes", None)
+                    if notes is None:
+                        notes = self.fallback_notes = {}
+                    notes[key] = note
+                    return reply
+                return f"{note}\n\n{reply}" if reply.strip() else note
+        finally:
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
+
+    async def _run_agent_once(
+        self,
+        key: str,
+        frame: dict,
+        binding: dict,
+        text: str,
+        staged_prompt: str,
+        extra_args: list[str],
+        tmpdir: str | None,
+    ) -> str:
+        roster_prefix, roster_note = roster_prompt(frame, binding, text)
+        prompt = roster_prefix + staged_prompt
+        if key in self.stop_requested:
+            self.stop_requested.discard(key)
             raise RunStopped
         mode = self._effective_mode(binding)
         prompt += self._prompt_suffixes(binding)
@@ -3326,12 +3408,18 @@ class Bridge:
                 detail = stderr_text.strip()
                 if is_auth_error(detail):
                     return f"(agent error) {AUTH_ERROR_MESSAGE}"
+                if is_unknown_model_error(detail):
+                    raise UnknownModel(normalize_model(binding.get("model")) or self.default_model or "default")
                 raise RuntimeError(detail[-500:] or f"agy exited {proc.returncode} with no result")
             conversation_id = str(result.get("conversation_id") or state.conversation_id or "")
             if str(result.get("status") or "").upper() != "SUCCESS":
                 error = str(result.get("error") or "Antigravity run failed")
                 if is_auth_error(error) or is_auth_error(stderr_text):
                     return f"(agent error) {AUTH_ERROR_MESSAGE}"
+                if is_unknown_model_error(error) and key not in self.stopped_processes:
+                    # agy rejects the model before starting a conversation,
+                    # so there is nothing to adopt.
+                    raise UnknownModel(normalize_model(binding.get("model")) or self.default_model or "default")
                 # An interrupted turn is still saved by agy and stays
                 # resumable, so keep its conversation id even on /stop.
                 self._adopt_conversation(key, binding, requested_id, conversation_id, frame)
@@ -3372,8 +3460,6 @@ class Bridge:
                 self._save_state()
             return reply
         finally:
-            if tmpdir:
-                shutil.rmtree(tmpdir, ignore_errors=True)
             was_stopped = key in self.stopped_processes
             self.stop_requested.discard(key)
             self.stopped_processes.discard(key)

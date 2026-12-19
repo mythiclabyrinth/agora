@@ -182,7 +182,7 @@ export const guides = {
       ["/worktree remove [shared|force]", "Remove this conversation's worktree. shared moves other conversations using it back to the base repo and refuses uncommitted changes or an unmerged branch; force discards uncommitted changes and can delete an unmerged branch."],
       ["/worktrees", "List worktrees managed by this agent."],
       ["/models", "List models available to your Antigravity account."],
-      ["/model <alias|id|default>", "Set the model for this conversation. Aliases: argon, flash, opus, sonnet, gptoss."],
+      ["/model <alias|id|default>", "Set the model for this conversation. Aliases: carbon, neon, helium, orchestrator, opus, sonnet."],
       ["/effort <low|medium|high|xhigh|max|default>", "Set the reasoning effort for this conversation."],
       ["/mode <plan|ask|agent|force|default>", "agent (default) edits with --dangerously-skip-permissions --sandbox; the sandbox restricts terminal commands only, and file tools can write anywhere the bridge's OS user can. ask is read-only; plan posts the plan file Antigravity writes; force drops the sandbox and requires ANTIGRAVITY_ALLOW_FORCE."],
       ["/tldr <on|off|default>", "Toggle compact summaries."],
@@ -193,7 +193,7 @@ export const guides = {
     ],
     env: [
       ["ANTIGRAVITY_BIN", "Optional", "agy", "Antigravity CLI executable name or absolute path."],
-      ["ANTIGRAVITY_MODEL", "Optional", "gemini-4-argon", "Default model or alias. Set it empty to use agy's own default. /model overrides it per conversation."],
+      ["ANTIGRAVITY_MODEL", "Optional", "gemini-4-carbon", "Default model or alias. Set it empty to use agy's own default. /model overrides it per conversation."],
       ["ANTIGRAVITY_EFFORT", "Optional", "Empty", "Default reasoning effort (low, medium, high, xhigh, max). /effort overrides it per conversation."],
       ["ANTIGRAVITY_MODE", "Optional", "agent", "Default mode: plan, ask, agent, or force."],
       ["ANTIGRAVITY_ARGS", "Optional", "Empty", "Additional arguments passed to each Antigravity invocation."],

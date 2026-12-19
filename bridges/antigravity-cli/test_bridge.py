@@ -257,6 +257,7 @@ def make_bridge(peer_agents="", peer_commands=""):
     instance.pending_deletes = {}
     instance.deleted_thread_roots = {}
     instance.active_message_ids = set()
+    instance.fallback_notes = {}
     instance.stop_requested = set()
     instance.stopped_processes = set()
     instance.queue_full_notified = set()
@@ -1606,18 +1607,23 @@ class ModelSelectionTests(unittest.TestCase):
             self.assertIsNone(bridge.normalize_model(bad))
 
     def test_aliases_resolve_to_full_ids(self):
-        self.assertEqual(bridge.resolve_model("argon"), "gemini-4-argon")
-        self.assertEqual(bridge.resolve_model("FLASH"), "gemini-3.8-flash")
+        self.assertEqual(bridge.resolve_model("carbon"), "gemini-4-carbon")
+        self.assertEqual(bridge.resolve_model("NEON"), "gemini-4-neon")
+        self.assertEqual(bridge.resolve_model("helium"), "gemini-helium")
+        self.assertEqual(bridge.resolve_model("orchestrator"), "gemini-pro-orchestrator")
         self.assertEqual(bridge.resolve_model("opus"), "claude-opus-5-5")
         self.assertEqual(bridge.resolve_model("sonnet"), "claude-sonnet-5-5")
-        self.assertEqual(bridge.resolve_model("gptoss"), "gpt-oss-120b")
-        self.assertEqual(bridge.resolve_model("gpt-oss"), "gpt-oss-120b")
-        self.assertEqual(bridge.resolve_model("gemini-4-argon-high"), "gemini-4-argon-high")
-        self.assertIsNone(bridge.resolve_model("flash; rm -rf /"))
+        self.assertEqual(bridge.resolve_model("gemini-4-carbon-high"), "gemini-4-carbon-high")
+        self.assertIsNone(bridge.resolve_model("carbon; rm -rf /"))
+
+    def test_retired_families_have_no_alias(self):
+        # agy 1.6 dropped these; an alias would only lead to a failed turn.
+        for retired in ("argon", "flash", "gptoss", "gpt-oss"):
+            self.assertNotIn(retired, bridge.MODEL_ALIASES)
 
     def test_default_model_is_pinned_to_gemini(self):
-        self.assertEqual(bridge.DEFAULT_MODEL, "gemini-4-argon")
-        self.assertEqual(bridge.resolve_model(bridge.DEFAULT_MODEL), "gemini-4-argon")
+        self.assertEqual(bridge.DEFAULT_MODEL, "gemini-4-carbon")
+        self.assertEqual(bridge.resolve_model(bridge.DEFAULT_MODEL), "gemini-4-carbon")
         src = Path(bridge.__file__).read_text()
         self.assertIn('os.environ.get("ANTIGRAVITY_MODEL", DEFAULT_MODEL)', src)
 
@@ -1625,8 +1631,8 @@ class ModelSelectionTests(unittest.TestCase):
         b = make_bridge()
         b._save_state = Mock()
         b.bindings = {"c1": {"cwd": "/tmp"}}
-        self.assertIn("gemini-3.8-flash", b._cmd_model("c1", "flash"))
-        self.assertEqual(b.bindings["c1"]["model"], "gemini-3.8-flash")
+        self.assertIn("gemini-helium", b._cmd_model("c1", "helium"))
+        self.assertEqual(b.bindings["c1"]["model"], "gemini-helium")
         self.assertIn("Invalid model id", b._cmd_model("c1", "x; y"))
         self.assertIn("Antigravity default", b._cmd_model("c1", "default"))
         self.assertNotIn("model", b.bindings["c1"])
@@ -1844,6 +1850,131 @@ class StreamTests(unittest.TestCase):
         reply, _, _ = run_agy_stream([m2], binding=binding)
         self.assertTrue(reply.startswith("(agent error) invalid model selection"))
         self.assertEqual(binding["session_id"], CID)
+
+    def test_retired_channel_model_falls_back_to_default_once(self):
+        retired = json.dumps({"event": "result", "result": {
+            "conversation_id": "", "status": "ERROR", "response": "",
+            "error": 'invalid model selection (--model "gemini-4-argon" --effort ""): model '
+                     "gemini-4-argon is not recognized as a known model or custom model in settings"}})
+        b = stream_bridge()
+        b.default_model = "gemini-4-carbon"
+        binding = {"cwd": "/tmp", "session_id": CID, "model": "gemini-4-argon"}
+        b.bindings = {"k": binding}
+        argvs = []
+
+        async def main():
+            procs = [_fake_proc([retired], returncode=1),
+                     _fake_proc([_init(), _result("fixed")])]
+
+            async def fake_exec(*argv, **kwargs):
+                argvs.append(list(argv))
+                return procs.pop(0)
+
+            with patch.object(bridge.asyncio, "create_subprocess_exec", fake_exec):
+                return await b.run_agent("k", {"channel_id": "c1"}, binding, "hi")
+
+        reply = asyncio.run(main())
+        self.assertEqual(len(argvs), 2)
+        self.assertEqual(argvs[0][argvs[0].index("--model") + 1], "gemini-4-argon")
+        self.assertEqual(argvs[1][argvs[1].index("--model") + 1], "gemini-4-carbon")
+        self.assertNotIn("model", binding)
+        b._save_state.assert_called()
+        self.assertIn("gemini-4-argon is no longer offered", reply)
+        self.assertTrue(reply.endswith("fixed"))
+
+    def test_retired_default_model_asks_for_a_new_setting(self):
+        retired = json.dumps({"event": "result", "result": {
+            "conversation_id": "", "status": "ERROR", "response": "",
+            "error": "model gemini-4-argon is not recognized as a known model or custom model"}})
+        b = stream_bridge()
+        b.default_model = "gemini-4-argon"
+        reply, _, _ = run_agy_stream([retired], b=b)
+        self.assertTrue(reply.startswith("(agent error)"))
+        self.assertIn("gemini-4-argon is no longer offered", reply)
+        self.assertIn("ANTIGRAVITY_MODEL", reply)
+
+    def test_retired_channel_and_default_models_keep_agent_error_prefix(self):
+        def retired_err(mid):
+            return json.dumps({"event": "result", "result": {
+                "conversation_id": "", "status": "ERROR", "response": "",
+                "error": f"model {mid} is not recognized as a known model"}})
+
+        b = stream_bridge()
+        b.default_model = "gemini-3.8-flash"
+        binding = {"cwd": "/tmp", "session_id": CID, "model": "gemini-4-argon"}
+        b.bindings = {"k": binding}
+
+        async def main():
+            procs = [_fake_proc([retired_err("gemini-4-argon")], returncode=1),
+                     _fake_proc([retired_err("gemini-3.8-flash")], returncode=1)]
+            with patch.object(bridge.asyncio, "create_subprocess_exec",
+                              AsyncMock(side_effect=procs)):
+                return await b.run_agent("k", {"channel_id": "c1"}, binding, "hi")
+
+        reply = asyncio.run(main())
+        self.assertTrue(reply.startswith("(agent error)"))
+        self.assertNotIn("model", binding)
+        self.assertIn("gemini-4-argon", reply)
+        self.assertIn("gemini-3.8-flash", reply)
+        self.assertIn("ANTIGRAVITY_MODEL", reply)
+
+    def test_retired_channel_model_fallback_error_keeps_agent_error_prefix(self):
+        retired = json.dumps({"event": "result", "result": {
+            "conversation_id": "", "status": "ERROR", "response": "",
+            "error": "model gemini-4-argon is not recognized as a known model"}})
+        bad_effort = json.dumps({"event": "result", "result": {
+            "conversation_id": CID, "status": "ERROR", "response": "",
+            "error": "invalid effort xhigh for model gemini-4-carbon"}})
+        b = stream_bridge()
+        b.default_model = "gemini-4-carbon"
+        binding = {"cwd": "/tmp", "session_id": CID, "model": "gemini-4-argon", "effort": "xhigh"}
+        b.bindings = {"k": binding}
+
+        async def main():
+            procs = [_fake_proc([retired], returncode=1),
+                     _fake_proc([bad_effort], returncode=1)]
+            with patch.object(bridge.asyncio, "create_subprocess_exec",
+                              AsyncMock(side_effect=procs)):
+                return await b.run_agent("k", {"channel_id": "c1"}, binding, "hi")
+
+        reply = asyncio.run(main())
+        self.assertTrue(reply.startswith("(agent error) invalid effort"))
+        self.assertIn("gemini-4-argon is no longer offered", reply)
+        self.assertNotIn("model", binding)
+
+    def test_retired_channel_model_preserves_history_and_schedule_asks(self):
+        retired = json.dumps({"event": "result", "result": {
+            "conversation_id": "", "status": "ERROR", "response": "",
+            "error": "model gemini-4-argon is not recognized as a known model"}})
+        history_ask = f'{bridge.HISTORY_SENTINEL} {{"scope": "thread", "limit": 5}}'
+        b = stream_bridge()
+        b.default_model = "gemini-4-carbon"
+        b.history_enabled = True
+        b.schedules_enabled = True
+        b.pending_schedule = {}
+        b.fetch_history = AsyncMock(return_value={"messages": [], "has_more": False})
+        b._format_history = Mock(return_value="[earlier messages]")
+        binding = {"cwd": "/tmp", "session_id": CID, "model": "gemini-4-argon"}
+        b.bindings = {"k": binding}
+        frame = {"channel_id": "c1", "thread_id": 7, "turn_id": "grant-1",
+                 "author": {"type": "user", "id": "tom"}}
+
+        async def main():
+            procs = [_fake_proc([retired], returncode=1),
+                     _fake_proc([_init(), _result(history_ask)]),
+                     _fake_proc([_init(), _result("caught up after fallback")])]
+            with patch.object(bridge.asyncio, "create_subprocess_exec",
+                              AsyncMock(side_effect=procs)):
+                first = await b.run_agent("k", frame, binding, "catch up")
+                self.assertEqual(first, history_ask)
+                return await b._serve_asks("k", frame, binding, first, [frame])
+
+        reply = asyncio.run(main())
+        b.fetch_history.assert_awaited_once()
+        self.assertEqual(b._stage_attachments.call_count, 2)
+        self.assertIn("gemini-4-argon is no longer offered", reply)
+        self.assertTrue(reply.endswith("caught up after fallback"))
+        self.assertEqual(b.fallback_notes, {})
 
     def test_missing_result_raises_with_stderr(self):
         with self.assertRaisesRegex(RuntimeError, "boom"):
