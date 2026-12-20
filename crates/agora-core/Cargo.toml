@@ -29,6 +29,10 @@ futures-util.workspace = true
 # Pantheo's croniter). croner 2.x depends only on chrono; 3.x adds proc macros.
 croner = "2.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Parse the post-login `next` target by host rather than string prefix, so a
+# userinfo trick (http://127.0.0.1:x@evil.com) can't masquerade as loopback.
+# Already in the dependency tree (via ureq/tungstenite); no new build cost.
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

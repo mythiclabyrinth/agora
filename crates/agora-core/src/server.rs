@@ -6666,30 +6666,28 @@ async fn google_callback(
         return land_err("state");
     }
     let redirect_uri = oauth_redirect_uri(&state, &headers);
-    let exchange = {
+    // Exchange the code and verify the returned id_token together, off the
+    // async runtime: both do blocking network I/O (the TLS token exchange, and
+    // the JWKS fetch that backs signature verification).
+    let verified = {
         let gc = gc.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::auth::exchange_code(&gc, &code, &redirect_uri)
+        tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+            let tokens = crate::auth::exchange_code(&gc, &code, &redirect_uri)?;
+            let id_token = tokens["id_token"].as_str().unwrap_or_default().to_string();
+            crate::auth::verify_google_token(&id_token, &gc)
         })
         .await
     };
-    let email = match exchange {
-        Ok(Ok(tokens)) => {
-            let id_token = tokens["id_token"].as_str().unwrap_or_default();
-            match crate::auth::decode_id_token(id_token, &gc) {
-                Ok(email) => email,
-                Err(e) => {
-                    tracing::warn!("google sign-in: id_token rejected: {e}");
-                    return land_err(if e.to_string().contains("allowlist") {
-                        "no_access"
-                    } else {
-                        "token"
-                    });
-                }
-            }
+    let email = match verified {
+        Ok(Ok(email)) => email,
+        // One closure runs both the code exchange and id_token verification, so
+        // this arm covers either stage; the inner error message says which.
+        Ok(Err(e)) => {
+            tracing::warn!("google sign-in failed: {e}");
+            return land_err("token");
         }
-        _ => {
-            tracing::warn!("google sign-in: token exchange failed");
+        Err(_) => {
+            tracing::warn!("google sign-in: verification task panicked");
             return land_err("token");
         }
     };

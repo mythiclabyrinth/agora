@@ -87,7 +87,7 @@ test("tile HTML uses the MapLibre module build, preserves GeoJSON, and escapes m
     "script-src 'unsafe-inline' https://unpkg.com blob:; "
       + "worker-src blob: https://unpkg.com; child-src blob: https://unpkg.com",
   );
-  expect(html).toContain("maplibre-gl@6.0.0/dist/maplibre-gl.mjs");
+  expect(html).toContain("maplibre-gl@6.23.0/dist/maplibre-gl.mjs");
   expect(html).not.toContain("dist/maplibre-gl.js");
   expect(html).toContain("Could not load the map renderer");
   expect(html).toContain("ReactNativeWebView?.postMessage");

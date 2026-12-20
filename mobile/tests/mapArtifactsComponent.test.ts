@@ -165,7 +165,7 @@ test("configured map style uses the tile WebView", () => {
   ).toBe(true);
   expect(
     tile.props.onShouldStartLoadWithRequest({
-      url: "https://unpkg.com/maplibre-gl@6.0.0/",
+      url: "https://unpkg.com/maplibre-gl@6.23.0/",
     }),
   ).toBe(false);
   expect(
