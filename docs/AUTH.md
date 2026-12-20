@@ -148,9 +148,13 @@ Common failures:
 > that a future caller which ever accepts a client-supplied `id_token` (e.g. an
 > implicit-flow token straight from a browser) can't be fooled by a forged
 > payload. The JWKS is cached (24h, refetched on an unknown `kid`) and, if the
-> endpoint is briefly unreachable, the last-known-good keys are reused so a
-> transient outage doesn't fail an otherwise-valid sign-in. See
-> `crates/agora-core/src/auth.rs`.
+> endpoint is briefly unreachable, the last-known-good keys are reused — bounded
+> to 7 days, with a warning logged — so a transient outage doesn't fail an
+> otherwise-valid sign-in. This stale fallback is **Google-only**: the Apple
+> path (`verify_apple_token`) has no fallback and fails closed on a JWKS outage,
+> because an Apple identity token is client-supplied and nothing but the
+> signature vouches for it, whereas Google's arrives over the TLS back-channel.
+> See `crates/agora-core/src/auth.rs`.
 
 Per client:
 

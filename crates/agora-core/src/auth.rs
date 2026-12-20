@@ -122,7 +122,9 @@ pub fn allowed_next(next: &str) -> bool {
         // Expo Go, which loads its JS bundle from the URL's host — so a public
         // host (exp://evil.example/--/auth) would deliver the token to an
         // attacker-hosted bundle. Restrict to the loopback / private-LAN hosts
-        // Expo dev actually uses (mirrors the dev origins in mobile/app.json).
+        // an Expo dev client is reachable at (Metro binds loopback or a LAN
+        // address). There is no explicit allowlist to mirror — mobile/app.json
+        // only declares `scheme: "agora"` — so this is the constraint itself.
         // Note: `expo start --tunnel` (public *.exp.direct host) is deliberately
         // not accepted — a public tunnel host is attacker-registerable, which is
         // exactly the redirect this guards against. Use LAN/localhost dev.
@@ -236,6 +238,10 @@ pub const GOOGLE_JWKS_URI: &str = "https://www.googleapis.com/oauth2/v3/certs";
 /// How long a fetched Google JWKS stays good. Google rotates signing keys on
 /// the order of days; an unknown `kid` forces an early refetch anyway.
 const GOOGLE_JWKS_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Hard ceiling on reusing a cached JWKS when the endpoint is unreachable. Past
+/// the TTL the keys may still sign the token (the fallback below), but past this
+/// we fail closed rather than trust keys we haven't reconfirmed in a week.
+const GOOGLE_JWKS_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 /// Fetch Google's current signing keys (blocking — call via `spawn_blocking`).
 pub fn fetch_google_jwks() -> anyhow::Result<Value> {
@@ -270,8 +276,11 @@ pub fn verify_google_token(id_token: &str, gc: &GoogleConfig) -> anyhow::Result<
         let cache = google_jwks_cache().lock().unwrap();
         match cache.as_ref() {
             Some((at, jwks)) if at.elapsed() < GOOGLE_JWKS_TTL => (Some(jwks.clone()), None),
-            Some((_, jwks)) => (None, Some(jwks.clone())),
-            None => (None, None),
+            // Past the TTL but still within the stale ceiling: usable only as a
+            // last resort if a refetch fails. Older than the ceiling → drop it
+            // so we fail closed instead of trusting week-old keys.
+            Some((at, jwks)) if at.elapsed() < GOOGLE_JWKS_STALE_MAX => (None, Some(jwks.clone())),
+            _ => (None, None),
         }
     };
     if let Some(jwks) = fresh {
@@ -285,11 +294,14 @@ pub fn verify_google_token(id_token: &str, gc: &GoogleConfig) -> anyhow::Result<
             *google_jwks_cache().lock().unwrap() = Some((std::time::Instant::now(), jwks.clone()));
             verify_google_id_token(id_token, &jwks, gc)
         }
-        // Endpoint briefly unreachable: fall back to the last keys we saw
-        // rather than failing the sign-in. Nothing cached yet → surface the
-        // fetch error.
+        // Endpoint briefly unreachable: fall back to the last keys we saw (if
+        // within the stale ceiling) rather than failing the sign-in, and say so
+        // in the log. Nothing usable cached → surface the fetch error.
         Err(e) => match stale {
-            Some(jwks) => verify_google_id_token(id_token, &jwks, gc),
+            Some(jwks) => {
+                tracing::warn!("google sign-in: JWKS fetch failed ({e}); using last-known-good keys");
+                verify_google_id_token(id_token, &jwks, gc)
+            }
             None => Err(e),
         },
     }
