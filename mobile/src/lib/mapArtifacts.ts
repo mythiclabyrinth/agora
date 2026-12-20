@@ -87,7 +87,7 @@ export function mapArtifactHtml(
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <meta http-equiv="Content-Security-Policy"
       content="script-src 'unsafe-inline' https://unpkg.com blob:; worker-src blob: https://unpkg.com; child-src blob: https://unpkg.com">
-<link href="https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.css" rel="stylesheet">
+<link href="https://unpkg.com/maplibre-gl@6.23.0/dist/maplibre-gl.css" rel="stylesheet">
 <style>
 html,body,#map { margin:0; width:100%; height:100%; background:${theme.colors.bg}; }
 button { cursor:pointer; }
@@ -133,7 +133,7 @@ const reportError = (prefix, error) => {
 (async () => {
   // This CDN keeps the renderer aligned with web's MapLibre major version;
   // operators still control the separate tile/style endpoint.
-  const imported = await import("https://unpkg.com/maplibre-gl@6.0.0/dist/maplibre-gl.mjs");
+  const imported = await import("https://unpkg.com/maplibre-gl@6.23.0/dist/maplibre-gl.mjs");
   watchdog = setTimeout(
     () => reportError("The map renderer did not finish loading.", "Timed out after 8 seconds"),
     8000,

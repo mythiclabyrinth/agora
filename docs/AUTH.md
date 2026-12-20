@@ -140,14 +140,17 @@ Common failures:
   deployment's `config.json`, then restart.
 
 > **Token trust:** the `id_token` is validated by its claims (`iss`, `aud`,
-> `exp`, `email_verified`, allowlist) but **not** by an RS256/JWKS signature
-> check. This is safe because the token is fetched directly from Google's token
-> endpoint over the server's TLS back-channel (authorization-code flow), so its
-> authenticity is already established by transport — a JWKS verification would
-> be redundant and add a network dependency. Do **not** repurpose
-> `decode_id_token` for tokens received from an untrusted source (e.g. an
-> implicit-flow token straight from a browser); those must have their signature
-> verified. See `crates/agora-core/src/auth.rs`.
+> `exp`, `email_verified`) **and** by its RS256 signature against Google's
+> published JWKS (`verify_google_token` / `verify_google_id_token`), mirroring
+> the Apple path. The token is fetched directly from Google's token endpoint
+> over the server's TLS back-channel (authorization-code flow), so transport
+> already establishes authenticity; the signature check is defence in depth so
+> that a future caller which ever accepts a client-supplied `id_token` (e.g. an
+> implicit-flow token straight from a browser) can't be fooled by a forged
+> payload. The JWKS is cached (24h, refetched on an unknown `kid`) and, if the
+> endpoint is briefly unreachable, the last-known-good keys are reused so a
+> transient outage doesn't fail an otherwise-valid sign-in. See
+> `crates/agora-core/src/auth.rs`.
 
 Per client:
 

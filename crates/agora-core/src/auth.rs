@@ -3,9 +3,11 @@
 //! Google (OIDC authorization-code flow) is ported from Pantheo's
 //! `engine/auth/{oauth,tokens}.py`: the browser is sent to Google's consent
 //! screen, the callback exchanges the returned code for an `id_token` over a
-//! TLS back-channel, and we trust its claims after checking
-//! `iss`/`aud`/`exp`/`email_verified` (no JWKS fetch — the token comes straight
-//! from Google's token endpoint over TLS).
+//! TLS back-channel, and we accept its claims after checking
+//! `iss`/`aud`/`exp`/`email_verified`. The token comes straight from Google's
+//! token endpoint over TLS, but we also verify its RS256 signature against
+//! Google's JWKS (like the Apple path below) so a future caller that ever
+//! takes a client-supplied `id_token` can't be fooled by a forged payload.
 //!
 //! Sign in with Apple takes the native path instead: the iOS app runs Apple's
 //! system sheet and posts the resulting identity token here. That token
@@ -100,10 +102,59 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 /// Where the callback may bounce the session token to, besides this origin's
 /// own web UI: the desktop shell's loopback listener and the mobile app's
 /// deep link (`exp://` is the Expo dev-client flavor of the same app).
+///
+/// Everything is parsed as a URL and matched on the parsed host, never by
+/// string prefix: `http://127.0.0.1:x@evil.com/` has the prefix
+/// "http://127.0.0.1:" yet a browser sends it to evil.com (the part before `@`
+/// is userinfo). Any userinfo is rejected across the board.
 pub fn allowed_next(next: &str) -> bool {
-    ["http://127.0.0.1:", "http://localhost:", "agora://", "exp://"]
-        .iter()
-        .any(|p| next.starts_with(p))
+    let Ok(u) = url::Url::parse(next) else {
+        return false;
+    };
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    match u.scheme() {
+        // The app's own custom scheme: the OS hands "agora://" only to the app
+        // that registered it, so any host/path is a safe delivery target.
+        "agora" => true,
+        // Expo dev client. Unlike agora://, the "exp://" scheme is owned by
+        // Expo Go, which loads its JS bundle from the URL's host — so a public
+        // host (exp://evil.example/--/auth) would deliver the token to an
+        // attacker-hosted bundle. Restrict to the loopback / private-LAN hosts
+        // Expo dev actually uses (mirrors the dev origins in mobile/app.json).
+        // Note: `expo start --tunnel` (public *.exp.direct host) is deliberately
+        // not accepted — a public tunnel host is attacker-registerable, which is
+        // exactly the redirect this guards against. Use LAN/localhost dev.
+        "exp" => is_expo_dev_host(u.host_str()),
+        // Desktop shell's loopback listener: http on 127.0.0.1/localhost with a
+        // port (the listener always binds one; requiring it keeps the target as
+        // narrow as the old prefix check did).
+        "http" => {
+            u.port().is_some() && matches!(u.host_str(), Some("127.0.0.1") | Some("localhost"))
+        }
+        _ => false,
+    }
+}
+
+/// Loopback or RFC1918 private-LAN host, the only places an Expo dev client is
+/// ever reached. Anything public (a domain, a routable IP) is rejected so an
+/// `exp://` redirect can't carry the session token off-device. IPv6 is accepted
+/// only for loopback (`::1`); IPv6 LAN dev is uncommon and refusing it is safe.
+fn is_expo_dev_host(host: Option<&str>) -> bool {
+    let Some(h) = host else { return false };
+    if h == "localhost" {
+        return true;
+    }
+    if let Ok(v4) = h.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback() || v4.is_private();
+    }
+    // url::Url::host_str() keeps the brackets on an IPv6 literal ("[::1]"),
+    // which Ipv6Addr::parse rejects — strip them before parsing.
+    let v6 = h.strip_prefix('[').and_then(|x| x.strip_suffix(']')).unwrap_or(h);
+    v6.parse::<std::net::Ipv6Addr>()
+        .map(|v6| v6.is_loopback())
+        .unwrap_or(false)
 }
 
 /// The `state` round-tripped through Google: a CSRF nonce plus the validated
@@ -181,37 +232,108 @@ pub fn exchange_code(gc: &GoogleConfig, code: &str, redirect_uri: &str) -> anyho
     Ok(serde_json::from_str(&response.into_string()?)?)
 }
 
-/// Validate a Google `id_token` and return the signed-in email.
-///
-/// Trusts the back-channel TLS exchange and checks the security-relevant
-/// claims: issuer, audience, expiry, verified email. Whether that email may
-/// sign in (existing account / invite / allowlist) is the server's decision.
-pub fn decode_id_token(id_token: &str, gc: &GoogleConfig) -> anyhow::Result<String> {
-    let mut parts = id_token.split('.');
-    let payload_b64 = parts
-        .nth(1)
-        .ok_or_else(|| anyhow::anyhow!("malformed id_token"))?;
-    let claims: Value = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(payload_b64.trim_end_matches('='))
-            .map_err(|_| anyhow::anyhow!("malformed id_token payload"))?,
-    )?;
+pub const GOOGLE_JWKS_URI: &str = "https://www.googleapis.com/oauth2/v3/certs";
+/// How long a fetched Google JWKS stays good. Google rotates signing keys on
+/// the order of days; an unknown `kid` forces an early refetch anyway.
+const GOOGLE_JWKS_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-    let iss = claims["iss"].as_str().unwrap_or_default();
-    if !GOOGLE_ISSUERS.contains(&iss) {
-        anyhow::bail!("unexpected token issuer");
+/// Fetch Google's current signing keys (blocking — call via `spawn_blocking`).
+pub fn fetch_google_jwks() -> anyhow::Result<Value> {
+    let response = ureq::get(GOOGLE_JWKS_URI)
+        .timeout(std::time::Duration::from_secs(10))
+        .call()
+        .map_err(|e| anyhow::anyhow!("google jwks fetch failed: {e}"))?;
+    Ok(serde_json::from_str(&response.into_string()?)?)
+}
+
+fn google_jwks_cache() -> &'static JwksCache {
+    static CACHE: std::sync::OnceLock<JwksCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Validate a Google `id_token` and return the signed-in email: JWKS lookup
+/// (cached, refetched once on an unknown `kid`), RS256 signature, then claims.
+/// Blocking — call via `spawn_blocking`.
+///
+/// The token already arrives over the TLS back-channel from Google's token
+/// endpoint, so the signature is belt-and-braces today; verifying it anyway
+/// means a future caller that ever takes a client-supplied `id_token` can't be
+/// fooled by a forged payload. Whether the email may sign in (existing account
+/// / invite / allowlist) stays the server's decision.
+pub fn verify_google_token(id_token: &str, gc: &GoogleConfig) -> anyhow::Result<String> {
+    // Keep a stale copy as well as a fresh one. The token was already approved
+    // by Google over the TLS back-channel, so a transient JWKS-fetch failure
+    // must not turn a good login into an error (the behaviour before signature
+    // verification existed). Google rotates keys slowly, so last-known-good
+    // almost always still signs the token.
+    let (fresh, stale) = {
+        let cache = google_jwks_cache().lock().unwrap();
+        match cache.as_ref() {
+            Some((at, jwks)) if at.elapsed() < GOOGLE_JWKS_TTL => (Some(jwks.clone()), None),
+            Some((_, jwks)) => (None, Some(jwks.clone())),
+            None => (None, None),
+        }
+    };
+    if let Some(jwks) = fresh {
+        match verify_google_id_token(id_token, &jwks, gc) {
+            Err(e) if e.to_string().contains("unknown signing key") => {}
+            done => return done,
+        }
     }
-    if claims["aud"].as_str() != Some(gc.client_id.as_str()) {
-        anyhow::bail!("token audience mismatch");
+    match fetch_google_jwks() {
+        Ok(jwks) => {
+            *google_jwks_cache().lock().unwrap() = Some((std::time::Instant::now(), jwks.clone()));
+            verify_google_id_token(id_token, &jwks, gc)
+        }
+        // Endpoint briefly unreachable: fall back to the last keys we saw
+        // rather than failing the sign-in. Nothing cached yet → surface the
+        // fetch error.
+        Err(e) => match stale {
+            Some(jwks) => verify_google_id_token(id_token, &jwks, gc),
+            None => Err(e),
+        },
     }
-    if claims["exp"].as_i64().unwrap_or(0) < now_secs() - CLOCK_SKEW {
-        anyhow::bail!("token has expired");
-    }
+}
+
+/// Validate a Google `id_token` against a JWKS and return the signed-in email.
+/// Checks the RS256 signature, issuer, audience, expiry, and verified email.
+pub fn verify_google_id_token(
+    id_token: &str,
+    jwks: &Value,
+    gc: &GoogleConfig,
+) -> anyhow::Result<String> {
+    let header = jsonwebtoken::decode_header(id_token)
+        .map_err(|_| anyhow::anyhow!("malformed id_token"))?;
+    let kid = header.kid.ok_or_else(|| anyhow::anyhow!("token has no kid"))?;
+    let key = jwks["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|k| k["kid"].as_str() == Some(kid.as_str()))
+        .ok_or_else(|| anyhow::anyhow!("unknown signing key"))?;
+    let decoding = jsonwebtoken::DecodingKey::from_rsa_components(
+        key["n"].as_str().unwrap_or_default(),
+        key["e"].as_str().unwrap_or_default(),
+    )
+    .map_err(|_| anyhow::anyhow!("bad jwks key"))?;
+
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+    validation.set_issuer(&GOOGLE_ISSUERS);
+    validation.set_audience(&[gc.client_id.as_str()]);
+    validation.leeway = CLOCK_SKEW as u64;
+    let claims = jsonwebtoken::decode::<Value>(id_token, &decoding, &validation)
+        .map_err(|e| anyhow::anyhow!("id_token rejected: {e}"))?
+        .claims;
+
     let email = claims["email"].as_str().unwrap_or_default().trim().to_lowercase();
     if email.is_empty() {
         anyhow::bail!("no email in token");
     }
-    if claims["email_verified"] != Value::Bool(true) {
+    // Google sends a JSON boolean; accept the string form too for parity with
+    // the Apple path, which some providers use.
+    let verified = claims["email_verified"] == Value::Bool(true)
+        || claims["email_verified"].as_str() == Some("true");
+    if !verified {
         anyhow::bail!("email is not verified");
     }
     Ok(email)
@@ -342,11 +464,6 @@ mod tests {
         }
     }
 
-    fn fake_id_token(claims: Value) -> String {
-        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
-        format!("eyJhbGciOiJSUzI1NiJ9.{payload}.sig")
-    }
-
     fn valid_claims() -> Value {
         serde_json::json!({
             "iss": "https://accounts.google.com",
@@ -404,8 +521,11 @@ mod tests {
 
     #[test]
     fn id_token_happy_path_lowercases_email() {
-        let token = fake_id_token(valid_claims());
-        assert_eq!(decode_id_token(&token, &gc()).unwrap(), "tom@example.com");
+        let token = sign_rs256(&valid_claims(), "testkey");
+        assert_eq!(
+            verify_google_id_token(&token, &test_jwks(), &gc()).unwrap(),
+            "tom@example.com"
+        );
     }
 
     #[test]
@@ -415,7 +535,7 @@ mod tests {
         let mut claims = valid_claims();
         claims["email"] = Value::from("stranger@example.com");
         assert_eq!(
-            decode_id_token(&fake_id_token(claims), &gc()).unwrap(),
+            verify_google_id_token(&sign_rs256(&claims, "testkey"), &test_jwks(), &gc()).unwrap(),
             "stranger@example.com"
         );
     }
@@ -432,11 +552,32 @@ mod tests {
             let mut claims = valid_claims();
             claims[key] = value;
             assert!(
-                decode_id_token(&fake_id_token(claims), &gc()).is_err(),
+                verify_google_id_token(&sign_rs256(&claims, "testkey"), &test_jwks(), &gc()).is_err(),
                 "claim {key} should have failed"
             );
         }
-        assert!(decode_id_token("not-a-jwt", &gc()).is_err());
+        assert!(verify_google_id_token("not-a-jwt", &test_jwks(), &gc()).is_err());
+    }
+
+    #[test]
+    fn id_token_rejects_bad_signature_and_unknown_key() {
+        // A tampered signature is rejected now that the Google path verifies it.
+        let token = sign_rs256(&valid_claims(), "testkey");
+        // Flip a character in the MIDDLE of the signature segment: a middle
+        // base64url char carries 6 significant bits (unlike the final char,
+        // whose trailing bits are padding), so the decoded signature bytes are
+        // guaranteed to change and the result is deterministic across runs.
+        let (rest, sig) = token.rsplit_once('.').unwrap();
+        let mut sig: Vec<char> = sig.chars().collect();
+        let mid = sig.len() / 2;
+        sig[mid] = if sig[mid] == 'A' { 'B' } else { 'A' };
+        let tampered = format!("{rest}.{}", sig.into_iter().collect::<String>());
+        assert!(verify_google_id_token(&tampered, &test_jwks(), &gc()).is_err());
+        // An unknown kid surfaces the "unknown signing key" error that drives
+        // the one-shot JWKS refetch in verify_google_token.
+        let wrong_kid = sign_rs256(&valid_claims(), "otherkey");
+        let err = verify_google_id_token(&wrong_kid, &test_jwks(), &gc()).unwrap_err();
+        assert!(err.to_string().contains("unknown signing key"));
     }
 
     #[test]
@@ -465,9 +606,34 @@ mod tests {
         // A tampered cookie pointing somewhere else is refused at redeem time.
         assert!(next_from_state(&encode_state("https://evil.example/steal", "")).is_none());
         assert!(allowed_next("agora://auth"));
+        // Expo dev client: loopback and private-LAN hosts are the only real
+        // targets and stay allowed...
         assert!(allowed_next("exp://192.168.1.5:8081/--/auth"));
+        assert!(allowed_next("exp://127.0.0.1:8081/--/auth"));
+        assert!(allowed_next("exp://localhost:8081/--/auth"));
+        assert!(allowed_next("exp://10.1.2.3:19000/--/auth"));
+        assert!(allowed_next("exp://172.16.9.9:8081/--/auth"));
+        assert!(allowed_next("exp://[::1]:8081/--/auth"));
+        // ...but a public host would hand the token to an attacker-hosted Expo
+        // bundle, so it is rejected.
+        assert!(!allowed_next("exp://evil.example/--/auth"));
+        assert!(!allowed_next("exp://8.8.8.8:8081/--/auth"));
+        assert!(!allowed_next("exp://10.1.2.3:8081@evil.example/--/auth"));
+        // Loopback http needs a port (the desktop listener always has one).
+        assert!(allowed_next("http://127.0.0.1:49213/callback"));
+        assert!(allowed_next("http://localhost:8080/cb"));
+        assert!(!allowed_next("http://127.0.0.1/cb"));
+        assert!(!allowed_next("http://localhost/cb"));
         assert!(!allowed_next("https://evil.example"));
         assert!(!allowed_next("http://localhost.evil.example/x"));
+        // Userinfo trick: the string starts with "http://127.0.0.1:" but the
+        // browser's host is evil.example. Must be rejected (the fixed bug).
+        assert!(!allowed_next("http://127.0.0.1:x@evil.example/"));
+        assert!(!allowed_next("http://localhost:pw@evil.example/cb"));
+        assert!(!allowed_next("http://127.0.0.1@evil.example/"));
+        // https to loopback is not an accepted target either.
+        assert!(!allowed_next("https://127.0.0.1:49213/callback"));
+        assert!(next_from_state(&encode_state("http://127.0.0.1:x@evil.example/", "")).is_none());
     }
 
     #[test]
@@ -546,7 +712,7 @@ UdeGy7DwA1AX/rEVXhJrqnyiDggacXDr7ukM0x5c+GjbsrjO/NR+
         })
     }
 
-    fn sign_apple_token(claims: &Value, kid: &str) -> String {
+    fn sign_rs256(claims: &Value, kid: &str) -> String {
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(TEST_RSA_PEM.as_bytes()).unwrap();
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = Some(kid.to_string());
@@ -555,13 +721,13 @@ UdeGy7DwA1AX/rEVXhJrqnyiDggacXDr7ukM0x5c+GjbsrjO/NR+
 
     #[test]
     fn apple_token_happy_path_lowercases_email() {
-        let token = sign_apple_token(&apple_claims(), "testkey");
+        let token = sign_rs256(&apple_claims(), "testkey");
         let email = verify_apple_identity_token(&token, &test_jwks(), &ac()).unwrap();
         assert_eq!(email, "tom@example.com");
         // Boolean email_verified is accepted too.
         let mut claims = apple_claims();
         claims["email_verified"] = Value::Bool(true);
-        let token = sign_apple_token(&claims, "testkey");
+        let token = sign_rs256(&claims, "testkey");
         assert!(verify_apple_identity_token(&token, &test_jwks(), &ac()).is_ok());
     }
 
@@ -571,7 +737,7 @@ UdeGy7DwA1AX/rEVXhJrqnyiDggacXDr7ukM0x5c+GjbsrjO/NR+
         // mapping, not by token validation.
         let mut claims = apple_claims();
         claims["email"] = Value::from("stranger@example.com");
-        let token = sign_apple_token(&claims, "testkey");
+        let token = sign_rs256(&claims, "testkey");
         assert_eq!(
             verify_apple_identity_token(&token, &test_jwks(), &ac()).unwrap(),
             "stranger@example.com"
@@ -589,7 +755,7 @@ UdeGy7DwA1AX/rEVXhJrqnyiDggacXDr7ukM0x5c+GjbsrjO/NR+
         ] {
             let mut claims = apple_claims();
             claims[key] = value;
-            let token = sign_apple_token(&claims, "testkey");
+            let token = sign_rs256(&claims, "testkey");
             assert!(
                 verify_apple_identity_token(&token, &test_jwks(), &ac()).is_err(),
                 "claim {key} should have failed"
@@ -600,12 +766,12 @@ UdeGy7DwA1AX/rEVXhJrqnyiDggacXDr7ukM0x5c+GjbsrjO/NR+
     #[test]
     fn apple_token_requires_known_key_and_real_signature() {
         // A kid the JWKS doesn't know: the caller refetches on this error.
-        let token = sign_apple_token(&apple_claims(), "otherkey");
+        let token = sign_rs256(&apple_claims(), "otherkey");
         let e = verify_apple_identity_token(&token, &test_jwks(), &ac()).unwrap_err();
         assert!(e.to_string().contains("unknown signing key"));
 
         // Tampered payload under a valid header/kid must fail verification.
-        let token = sign_apple_token(&apple_claims(), "testkey");
+        let token = sign_rs256(&apple_claims(), "testkey");
         let mut parts: Vec<&str> = token.split('.').collect();
         let mut claims = apple_claims();
         claims["email"] = Value::from("intruder@example.com");

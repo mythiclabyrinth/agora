@@ -53,13 +53,29 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // Whether config.json already exists is captured before anything can
+    // create it (apply_env_overrides and run() both do). On a fresh data dir
+    // this boot generates the admin key, so we print it once so the operator
+    // can connect. On a persistent volume it already exists, so redeploys no
+    // longer echo the operator credential into the platform's logs — a log
+    // reader must not get instance-admin from a line we print every restart.
+    let config_path = data_dir.join("config.json");
+    let first_run = !config_path.exists();
+
     apply_env_overrides(&data_dir)?;
 
     let app = agora_core::run(data_dir, ui_dir).await?;
     let cfg = app.state.config.snapshot();
     println!("Agora ready at http://{}", app.addr);
-    println!("Admin key: {}", cfg.admin_key);
-    println!("Open http://{}/?token={} in a browser", app.addr, cfg.admin_key);
+    if first_run {
+        println!("Admin key: {}", cfg.admin_key);
+        println!("Open http://{}/?token={} in a browser", app.addr, cfg.admin_key);
+    } else {
+        println!(
+            "Admin key already set in {} (not printed); read it there if you need it.",
+            config_path.display()
+        );
+    }
     tokio::signal::ctrl_c().await?;
     Ok(())
 }
