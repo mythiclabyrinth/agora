@@ -152,6 +152,19 @@ pub struct ConfigData {
     /// hosting/licensing stays out of the agent protocol.
     #[serde(default)]
     pub map_style_url: String,
+    /// Request header carrying the real client IP, set by a trusted reverse
+    /// proxy (e.g. `x-real-ip` on Railway). Empty (the default) means the
+    /// socket peer is the client — the safe choice when the server is
+    /// reachable directly, since any client can forge such a header. Only
+    /// set this when every request arrives through a proxy that overwrites
+    /// it. Used for rate-limit keys.
+    #[serde(default)]
+    pub trusted_proxy_header: String,
+    /// Send `Strict-Transport-Security` on every response. Off by default:
+    /// only a deployment that is always served over HTTPS (behind a TLS
+    /// proxy) should turn it on, or browsers will refuse plain-http access.
+    #[serde(default)]
+    pub hsts: bool,
     /// Instance-admin AI settings (voice STT/TTS + Ask AI). Keys may also come
     /// from process env at *read* time — they are never folded into this file
     /// by `apply_env_overrides` (a boot write would clobber UI-set values).
@@ -1045,6 +1058,8 @@ impl Default for ConfigData {
             apple_bundle_id: String::new(),
             public_url: String::new(),
             map_style_url: String::new(),
+            trusted_proxy_header: String::new(),
+            hsts: false,
             ai: AiSettings::default(),
         }
     }
@@ -1104,6 +1119,15 @@ impl Config {
 
     pub fn snapshot(&self) -> ConfigData {
         self.data.lock().unwrap().clone()
+    }
+
+    /// Header naming the client IP set by a trusted proxy ("" = none).
+    pub fn trusted_proxy_header(&self) -> String {
+        self.data.lock().unwrap().trusted_proxy_header.clone()
+    }
+
+    pub fn hsts(&self) -> bool {
+        self.data.lock().unwrap().hsts
     }
 
     pub fn admin_key(&self) -> String {

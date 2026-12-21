@@ -113,6 +113,18 @@ railway logs                            # "Admin key: ..." is printed on first b
   proxy.
 - Optional: `AGORA_ADMIN_LOGIN_ENABLED=false` hides admin-key login controls
   in the clients without invalidating the key.
+- Recommended: `AGORA_HSTS=true` — Railway always serves HTTPS, so browsers
+  can be told never to use plain http.
+- Per-visitor rate limits: every request reaches the app from Railway's
+  edge, so by default all visitors share one sign-in/upload budget. Railway
+  documents `X-Real-IP` as the client's address
+  ([specs](https://docs.railway.com/networking/public-networking/specs-and-limits));
+  `AGORA_TRUSTED_PROXY_HEADER=x-real-ip` keys limits by it. Only enable this
+  once you've confirmed the edge overwrites a client-sent `X-Real-IP` (send
+  one with `curl -H 'X-Real-IP: 1.2.3.4'` and check it doesn't reach the
+  app unchanged) — a passed-through header would let anyone pick a fresh
+  bucket per request. To turn it back off, set it to `off` (removing the
+  variable leaves the saved value in config.json).
 
 ## Sharing the desktop app
 
@@ -181,7 +193,17 @@ run the first command, then flip the desktop app to remote mode
   never expose the raw port. Without TLS the key and every message travel in
   the clear.
 - The built-in rate limiting is an in-process backstop; keep a real limiter
-  at the edge for internet-facing deployments.
+  at the edge for internet-facing deployments. Behind a proxy it keys on the
+  proxy's address (one shared bucket) unless `trusted_proxy_header` names a
+  client-IP header the proxy overwrites. Never set it when the server is
+  reachable directly: clients can send any header they like.
+- Every response carries `X-Frame-Options: DENY`,
+  `Content-Security-Policy: frame-ancestors 'none'` (framing only — no
+  script rules, so maps, Mermaid and voice are unaffected),
+  `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: strict-origin-when-cross-origin`. Uploaded files are
+  additionally served with a sandboxed, script-less CSP so an uploaded SVG
+  opened directly can't run script on the Agora origin.
 
 ## Configuration (`config.json` in the data dir)
 
@@ -205,6 +227,8 @@ run the first command, then flip the desktop app to remote mode
 | `apple_bundle_id` | `""` | iOS bundle id for Apple sign-in; empty means the stock app. |
 | `public_url` | `""` | Public https origin used to build the OAuth redirect URI. |
 | `map_style_url` | `""` | MapLibre style URL for map artifacts; empty uses the built-in default, `"none"` disables external tiles. |
+| `trusted_proxy_header` | `""` | Client-IP header set by a trusted reverse proxy (e.g. `x-real-ip`), used for rate-limit keys; empty uses the socket peer (env: `AGORA_TRUSTED_PROXY_HEADER`; `off` clears it). |
+| `hsts` | `false` | Send `Strict-Transport-Security: max-age=31536000`; only for HTTPS-only deployments (env: `AGORA_HSTS`). |
 
 Voice / Ask AI keys may be set by instance admins in the **Settings** UI
 (`ai` in `config.json`) or supplied as process-env fallbacks

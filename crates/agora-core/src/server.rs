@@ -74,47 +74,126 @@ const UPLOAD_RATE_MAX: u32 = 60;
 pub(crate) const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Tiny fixed-window rate limiter — no external dependency. Keyed by an opaque
-/// string (client IP when known, a shared bucket otherwise). This is an origin
-/// backstop, not an edge control: behind a reverse proxy every request shares
-/// the proxy's IP, so pair it with a limiter at the edge for real per-client
-/// fairness.
+/// string, normally the client IP from [`rate_key`]. Behind a reverse proxy
+/// every connection comes from the proxy's IP, so all visitors would share
+/// one bucket; set `trusted_proxy_header` to key by the proxy-supplied
+/// client IP instead.
 pub struct RateLimiter {
     window: Duration,
     max: u32,
-    buckets: std::sync::Mutex<HashMap<String, (Instant, u32)>>,
+    max_keys: usize,
+    buckets: std::sync::Mutex<Buckets>,
 }
+
+struct Buckets {
+    map: HashMap<String, (Instant, u32)>,
+    /// Bucket starts in the order they began (so oldest first). An entry is
+    /// stale once its key was reset to a newer window or removed; stale
+    /// entries are skipped on eviction and compacted away periodically.
+    order: std::collections::VecDeque<(String, Instant)>,
+    last_sweep: Instant,
+}
+
+/// Distinct keys tracked at once. When full, a new key evicts the oldest
+/// bucket instead of being refused or pooled: under key churn the worst case
+/// is that an attacker's own old buckets are forgotten (they could rotate
+/// keys anyway), never that legitimate newcomers get locked out. ~5 MB.
+const RATE_MAX_KEYS: usize = 65_536;
 
 impl RateLimiter {
     pub(crate) fn new(window: Duration, max: u32) -> Self {
+        Self::with_capacity(window, max, RATE_MAX_KEYS)
+    }
+
+    fn with_capacity(window: Duration, max: u32, max_keys: usize) -> Self {
         Self {
             window,
             max,
-            buckets: std::sync::Mutex::new(HashMap::new()),
+            max_keys: max_keys.max(1),
+            buckets: std::sync::Mutex::new(Buckets {
+                map: HashMap::new(),
+                order: std::collections::VecDeque::new(),
+                last_sweep: Instant::now(),
+            }),
         }
     }
 
     /// True if the request is within budget; false once the key is over it.
     pub(crate) fn allow(&self, key: &str) -> bool {
         let now = Instant::now();
-        let mut buckets = self.buckets.lock().unwrap();
-        // Opportunistic sweep so a churn of distinct keys can't grow the map
-        // without bound.
-        if buckets.len() > 4096 {
-            buckets.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+        let mut guard = self.buckets.lock().unwrap();
+        let Buckets { map, order, last_sweep } = &mut *guard;
+        // Drop expired buckets, at most once per window so a flood of
+        // distinct keys can't make every call an O(n) scan under the lock.
+        if map.len() >= self.max_keys && now.duration_since(*last_sweep) >= self.window {
+            map.retain(|_, (start, _)| now.duration_since(*start) < self.window);
+            order.retain(|(k, start)| map.get(k).is_some_and(|(s, _)| s == start));
+            *last_sweep = now;
         }
-        let entry = buckets.entry(key.to_string()).or_insert((now, 0));
-        if now.duration_since(entry.0) >= self.window {
+        if !map.contains_key(key) {
+            // Full: evict the oldest live bucket. Each queue entry is popped
+            // at most once, so this is O(1) amortized.
+            while map.len() >= self.max_keys {
+                let Some((old, start)) = order.pop_front() else { break };
+                if map.get(&old).is_some_and(|(s, _)| *s == start) {
+                    map.remove(&old);
+                }
+            }
+        }
+        let entry = map.entry(key.to_string()).or_insert((now, 0));
+        if entry.1 == 0 || now.duration_since(entry.0) >= self.window {
             *entry = (now, 0);
+            order.push_back((key.to_string(), now));
         }
         entry.1 += 1;
-        entry.1 <= self.max
+        let allowed = entry.1 <= self.max;
+        // Window resets leave stale queue entries behind; compact once the
+        // queue is twice the live set (amortized O(1) per push).
+        if order.len() > 2 * self.max_keys {
+            order.retain(|(k, start)| map.get(k).is_some_and(|(s, _)| s == start));
+        }
+        allowed
     }
 }
 
 /// Rate-limit key for a request: the client IP. `run()` always serves with
 /// connect info, so the peer address is present on every transport.
-fn rate_key(peer: &SocketAddr) -> String {
-    peer.ip().to_string()
+///
+/// When the operator names a `trusted_proxy_header`, its value is used
+/// instead — but only if it parses as a single IP address. Anything else
+/// (missing, a list, garbage) falls back to the socket peer, so a malformed
+/// header can't mint fresh buckets. With no header configured, client-sent
+/// forwarding headers are ignored entirely: they are trivially forged.
+fn rate_key(state: &AppState, peer: &SocketAddr, headers: &HeaderMap) -> String {
+    ip_bucket(client_ip(&state.config.trusted_proxy_header(), peer, headers))
+}
+
+/// Bucket identity for an address: IPv4 as-is, IPv6 by its /64 — one host
+/// typically controls a whole /64, so per-address keys would let it rotate
+/// past the limit.
+fn ip_bucket(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+    }
+}
+
+fn client_ip(trusted_header: &str, peer: &SocketAddr, headers: &HeaderMap) -> std::net::IpAddr {
+    let name = trusted_header.trim();
+    if name.is_empty() {
+        return peer.ip();
+    }
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
+        .unwrap_or_else(|| peer.ip())
 }
 
 #[derive(Clone)]
@@ -383,6 +462,47 @@ fn voice_request_max_bytes() -> usize {
     MAX_VOICE_BYTES + 1024 * 1024
 }
 
+/// CSP for uploaded-file responses: no script, no subresources (inline style
+/// only, so SVGs keep their look), no framing, and a sandbox that gives the
+/// document an opaque origin even if something slips through.
+const FILE_RESPONSE_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox";
+
+/// Whether a response of this type could be rendered by a browser as a
+/// document that runs script. Raster images and the inline video types
+/// can't (and `nosniff` stops re-interpretation), and a `default-src 'none'`
+/// policy can stop some browsers' built-in media viewers loading them, so
+/// they are left alone. SVG is an image type that *is* a script-capable
+/// document.
+fn needs_document_sandbox(mime: &str) -> bool {
+    let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    essence.starts_with("image/svg") || !(essence.starts_with("image/") || inline_video_mime(&essence))
+}
+
+/// App-wide CSP. Deliberately framing-only: no script/style/connect rules,
+/// so maps, Mermaid, voice and other features that load third-party
+/// resources keep working. It exists to stop other sites embedding Agora.
+const APP_CSP: &str = "frame-ancestors 'none'";
+
+/// Security headers on every response. Each is only added if the handler
+/// didn't set it, so a stricter per-route policy (uploaded files) wins.
+async fn security_headers(State(state): State<AppState>, mut resp: Response) -> Response {
+    let headers = resp.headers_mut();
+    let mut set = |name: &'static str, value: &'static str| {
+        if !headers.contains_key(name) {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
+        }
+    };
+    set("x-frame-options", "DENY");
+    set("content-security-policy", APP_CSP);
+    set("x-content-type-options", "nosniff");
+    set("referrer-policy", "strict-origin-when-cross-origin");
+    if state.config.hsts() {
+        set("strict-transport-security", "max-age=31536000");
+    }
+    resp
+}
+
 pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/api/me", get(me).patch(update_me).delete(delete_me))
@@ -584,7 +704,11 @@ pub fn router(state: AppState) -> Router {
                 .append_index_html_on_directories(true),
         );
     }
-    app.with_state(state)
+    app.layer(axum::middleware::map_response_with_state(
+        state.clone(),
+        security_headers,
+    ))
+    .with_state(state)
 }
 
 // ------------------------------------------------------------------ helpers
@@ -1770,7 +1894,7 @@ async fn search_ask(
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
     let scope_user = (!user.instance_admin).then(|| user.username.clone());
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many AI requests — slow down"));
     }
     let search = resolved_search_ai(&state);
@@ -2762,7 +2886,7 @@ async fn post_message_upload(
     mut multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many uploads — slow down"));
     }
     require_channel_postable(&state, &user, &channel_id)?;
@@ -2872,7 +2996,7 @@ async fn post_voice_message(
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many uploads — slow down"));
     }
     require_channel_postable(&state, &user, &channel_id)?;
@@ -2989,7 +3113,7 @@ async fn transcribe_voice_message(
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many uploads — slow down"));
     }
     require_channel_postable(&state, &user, &channel_id)?;
@@ -3307,6 +3431,17 @@ async fn stream_file(
     resp_headers.insert("content-type", mime.parse().unwrap());
     resp_headers.insert("accept-ranges", "bytes".parse().unwrap());
     resp_headers.insert("x-content-type-options", "nosniff".parse().unwrap());
+    // Uploads are user-controlled. An SVG (or anything else a browser might
+    // render as a document) opened directly must not run script on our
+    // origin, so those get a sandboxed, script-less policy. `<img>` embedding
+    // is unaffected: CSP on a subresource doesn't govern how the embedding
+    // page renders it.
+    if needs_document_sandbox(mime) {
+        resp_headers.insert(
+            "content-security-policy",
+            FILE_RESPONSE_CSP.parse().unwrap(),
+        );
+    }
     if !mime.starts_with("image/") && !inline_video_mime(mime) {
         let filename = meta["filename"].as_str().unwrap_or("file");
         resp_headers.insert(
@@ -4816,6 +4951,11 @@ async fn agent_avatar(
     );
     // The URL carries a version stamp (?v=), so long client caching is safe.
     resp_headers.insert("cache-control", "private, max-age=86400".parse().unwrap());
+    // The remote instance picks the content type; an SVG or HTML "avatar"
+    // opened directly must not run script on our origin.
+    if needs_document_sandbox(&mime) {
+        resp_headers.insert("content-security-policy", FILE_RESPONSE_CSP.parse().unwrap());
+    }
     Ok((resp_headers, data).into_response())
 }
 
@@ -5796,7 +5936,7 @@ async fn test_instance_ai(
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
     require_instance_admin(&user)?;
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many AI requests — slow down"));
     }
     let provider = payload["provider"].as_str().unwrap_or("").trim();
@@ -6163,7 +6303,7 @@ async fn import_data(
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
     require_instance_admin(&user)?;
-    if !state.upload_limiter.allow(&rate_key(&peer)) {
+    if !state.upload_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many uploads — slow down"));
     }
     let replace = matches!(
@@ -6593,7 +6733,7 @@ async fn google_start(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if !state.auth_limiter.allow(&rate_key(&peer)) {
+    if !state.auth_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return err(StatusCode::TOO_MANY_REQUESTS, "Too many sign-in attempts — slow down")
             .into_response();
     }
@@ -6626,7 +6766,7 @@ async fn google_callback(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
-    if !state.auth_limiter.allow(&rate_key(&peer)) {
+    if !state.auth_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return err(StatusCode::TOO_MANY_REQUESTS, "Too many sign-in attempts — slow down")
             .into_response();
     }
@@ -6720,9 +6860,10 @@ async fn google_callback(
 async fn apple_signin(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    if !state.auth_limiter.allow(&rate_key(&peer)) {
+    if !state.auth_limiter.allow(&rate_key(&state, &peer, &headers)) {
         return Err(err(StatusCode::TOO_MANY_REQUESTS, "Too many sign-in attempts — slow down"));
     }
     let Some(ac) = state.config.apple() else {
@@ -6965,6 +7106,196 @@ mod tests {
             jarvis: Arc::default(),
         };
         (state, dir)
+    }
+
+    #[test]
+    fn client_ip_ignores_forwarding_headers_unless_configured() {
+        let peer: SocketAddr = "10.0.0.7:5000".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-real-ip", "203.0.113.9".parse().unwrap());
+        headers.insert("x-forwarded-for", "198.51.100.1".parse().unwrap());
+        // Unconfigured: client-sent headers are forgeable, so the peer wins.
+        assert_eq!(client_ip("", &peer, &headers).to_string(), "10.0.0.7");
+        // Configured: the named header (case-insensitive, trimmed) wins.
+        assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "203.0.113.9");
+        assert_eq!(client_ip(" X-Real-IP ", &peer, &headers).to_string(), "203.0.113.9");
+        // Malformed or missing values fall back to the peer.
+        for bad in ["not-an-ip", "203.0.113.9, 10.0.0.1", ""] {
+            headers.insert("x-real-ip", bad.parse().unwrap());
+            assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "10.0.0.7", "{bad:?}");
+        }
+        assert_eq!(client_ip("x-client-ip", &peer, &headers).to_string(), "10.0.0.7");
+        headers.insert("x-real-ip", "2001:db8::1".parse().unwrap());
+        assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "2001:db8::1");
+    }
+
+    #[test]
+    fn document_sandbox_targets_script_capable_types_only() {
+        for m in ["image/svg+xml", "IMAGE/SVG+XML; charset=utf-8", "text/html", "application/xhtml+xml",
+                  "application/pdf", "application/octet-stream", "text/xml", ""] {
+            assert!(needs_document_sandbox(m), "{m:?}");
+        }
+        for m in ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4"] {
+            assert!(!needs_document_sandbox(m), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn ip_bucket_groups_ipv6_by_slash_64() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(ip_bucket(ip("203.0.113.9")), "203.0.113.9");
+        assert_eq!(ip_bucket(ip("::ffff:203.0.113.9")), "203.0.113.9");
+        assert_eq!(ip_bucket(ip("2001:db8:1:2::1")), ip_bucket(ip("2001:db8:1:2:ffff::9")));
+        assert_ne!(ip_bucket(ip("2001:db8:1:2::1")), ip_bucket(ip("2001:db8:1:3::1")));
+    }
+
+    #[test]
+    fn rate_limiter_at_capacity_evicts_oldest_and_admits_newcomers() {
+        let limiter = RateLimiter::with_capacity(Duration::from_secs(60), 2, 3);
+        // "a" is over its limit; "b" and "c" fill the table.
+        for _ in 0..3 {
+            limiter.allow("a");
+        }
+        assert!(!limiter.allow("a"));
+        assert!(limiter.allow("b"));
+        assert!(limiter.allow("c"));
+        // Full: a newcomer gets its own fresh budget (never pooled / 429)...
+        assert!(limiter.allow("d"));
+        assert!(limiter.allow("d"));
+        assert!(!limiter.allow("d"));
+        {
+            let b = limiter.buckets.lock().unwrap();
+            // ...by evicting the oldest bucket ("a"), and memory stays at cap.
+            assert!(!b.map.contains_key("a"));
+            assert!(b.map.contains_key("b") && b.map.contains_key("c") && b.map.contains_key("d"));
+            assert_eq!(b.map.len(), 3);
+        }
+        // Existing over-limit keys stay limited while not evicted.
+        assert!(!limiter.allow("d"));
+        // Another newcomer evicts the next-oldest ("b"), not the busy "d".
+        assert!(limiter.allow("e"));
+        let b = limiter.buckets.lock().unwrap();
+        assert!(!b.map.contains_key("b"));
+        assert!(b.map.contains_key("d"));
+        assert_eq!(b.map.len(), 3);
+    }
+
+    #[test]
+    fn rate_limiter_memory_stays_bounded_under_key_churn() {
+        let limiter = RateLimiter::with_capacity(Duration::from_secs(60), 5, 64);
+        for i in 0usize..10_000 {
+            assert!(limiter.allow(&format!("k{i}")), "newcomer {i} must get its own budget");
+            // Re-hit a few live keys so stale and live queue entries mix.
+            limiter.allow(&format!("k{}", i.saturating_sub(1)));
+        }
+        let b = limiter.buckets.lock().unwrap();
+        assert_eq!(b.map.len(), 64);
+        assert!(b.order.len() <= 2 * 64 + 1, "queue {}", b.order.len());
+    }
+
+    #[test]
+    fn rate_limiter_default_capacity_is_bounded() {
+        let limiter = RateLimiter::new(Duration::from_secs(60), 1);
+        for i in 0..RATE_MAX_KEYS + 10 {
+            assert!(limiter.allow(&format!("k{i}")));
+        }
+        assert_eq!(limiter.buckets.lock().unwrap().map.len(), RATE_MAX_KEYS);
+    }
+
+    fn apple_signin_request(visitor: &str) -> Request<Body> {
+        Request::post("/api/auth/apple")
+            .header("content-type", "application/json")
+            .header("x-real-ip", visitor)
+            // Every request arrives from the same proxy address.
+            .extension(ConnectInfo("10.0.0.7:5000".parse::<SocketAddr>().unwrap()))
+            .body(Body::from("{}"))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn auth_limiter_keys_by_trusted_proxy_header_only_when_configured() {
+        // Unconfigured: spoofed per-request IPs don't escape the shared
+        // (proxy-peer) bucket — the 31st attempt is limited.
+        let (state, _dir) = test_state();
+        let app = router(state);
+        for i in 0..AUTH_RATE_MAX {
+            let resp = app.clone().oneshot(apple_signin_request(&format!("203.0.113.{i}"))).await.unwrap();
+            assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        }
+        let resp = app.clone().oneshot(apple_signin_request("198.51.100.200")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Configured: one visitor exhausting their budget doesn't lock out
+        // another visitor behind the same proxy.
+        let (state, _dir) = test_state();
+        state.config.update(|c| c.trusted_proxy_header = "x-real-ip".into());
+        let app = router(state);
+        for _ in 0..AUTH_RATE_MAX {
+            let resp = app.clone().oneshot(apple_signin_request("203.0.113.1")).await.unwrap();
+            assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        }
+        let resp = app.clone().oneshot(apple_signin_request("203.0.113.1")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        let resp = app.clone().oneshot(apple_signin_request("203.0.113.2")).await.unwrap();
+        assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn security_headers_cover_api_static_and_file_responses() {
+        let (mut state, _dir) = test_state();
+        let ui = tempfile::tempdir().unwrap();
+        std::fs::write(ui.path().join("index.html"), "<!doctype html>").unwrap();
+        state.ui_dir = Some(ui.path().to_path_buf());
+        let store = &state.hub.store;
+        store.create_user("ana", "Ana", None, "member").unwrap();
+        let group = store.create_group("Media", "", Some("ana"));
+        let channel = store.create_channel(group["id"].as_str().unwrap(), "pics", "");
+        let message = store.add_message(
+            channel["id"].as_str().unwrap(), "pic", "user", "ana", None, None,
+            &[NewAttachment {
+                filename: "evil.svg".into(),
+                mime: "image/svg+xml".into(),
+                data: b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec(),
+            }],
+        );
+        let file_id = message["attachments"][0]["id"].as_str().unwrap().to_string();
+        let session = session_headers(&state, "ana");
+        let app = router(state.clone());
+
+        let get = |path: String| {
+            let mut req = Request::get(path).body(Body::empty()).unwrap();
+            *req.headers_mut() = session.clone();
+            req
+        };
+        for path in ["/api/auth/config".to_string(), "/".to_string(), "/g/x/y".to_string()] {
+            let resp = app.clone().oneshot(get(path.clone())).await.unwrap();
+            let h = resp.headers();
+            assert_eq!(h["x-frame-options"], "DENY", "{path}");
+            assert_eq!(h["content-security-policy"], "frame-ancestors 'none'", "{path}");
+            assert_eq!(h["x-content-type-options"], "nosniff", "{path}");
+            assert_eq!(h["referrer-policy"], "strict-origin-when-cross-origin", "{path}");
+            assert!(h.get("strict-transport-security").is_none(), "{path}");
+        }
+
+        // The uploaded SVG keeps its stricter, sandboxed policy: still served
+        // inline as an image (so chat <img> previews work) but script-less.
+        let resp = app.clone().oneshot(get(format!("/api/files/{file_id}"))).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers();
+        assert_eq!(h["content-type"], "image/svg+xml");
+        assert!(h.get("content-disposition").is_none());
+        let csp = h["content-security-policy"].to_str().unwrap();
+        assert_eq!(csp, FILE_RESPONSE_CSP);
+        for directive in ["default-src 'none'", "frame-ancestors 'none'", "sandbox"] {
+            assert!(csp.contains(directive), "{directive}");
+        }
+        assert!(!csp.contains("script-src"));
+        assert_eq!(h["x-frame-options"], "DENY");
+
+        // HSTS only when the operator opts in.
+        state.config.update(|c| c.hsts = true);
+        let resp = router(state).oneshot(get("/api/auth/config".into())).await.unwrap();
+        assert_eq!(resp.headers()["strict-transport-security"], "max-age=31536000");
     }
 
     #[tokio::test]
