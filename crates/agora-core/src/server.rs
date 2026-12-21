@@ -492,7 +492,7 @@ fn voice_request_max_bytes() -> usize {
 /// only, so SVGs keep their look), no framing, and a sandbox that gives the
 /// document an opaque origin even if something slips through.
 const FILE_RESPONSE_CSP: &str =
-    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox";
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox allow-downloads";
 
 /// Whether a response of this type could be rendered by a browser as a
 /// document that runs script. Raster images and the inline video types
@@ -557,38 +557,78 @@ fn file_response_headers(mime: &str, filename: &str) -> HeaderMap {
     h
 }
 
-/// `attachment; filename="…"` with quotes, backslashes and control
-/// characters removed (non-ASCII is dropped too, keeping the value a plain
-/// header token); falls back to `file`.
+/// `attachment; filename="…"; filename*=UTF-8''…` (RFC 6266/5987).
+/// `filename` is an ASCII-only fallback with quotes, backslashes, control
+/// characters and non-ASCII removed (`file` if nothing usable is left);
+/// `filename*` carries the real name, control characters stripped and
+/// everything outside RFC 5987 attr-char percent-encoded, so neither part
+/// can break out of the header.
 fn attachment_disposition(filename: &str) -> axum::http::HeaderValue {
-    let clean: String = filename
+    let ascii: String = filename
         .chars()
         .filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '"' && *c != '\\')
         .collect();
-    let clean = clean.trim();
-    let clean = if clean.is_empty() { "file" } else { clean };
-    axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{clean}\""))
+    let ascii = ascii.trim();
+    let ascii = if ascii.is_empty() {
+        "file".to_string()
+    } else if ascii.starts_with('.') {
+        // e.g. "报告.pdf" -> ".pdf": keep the extension, give it a stem.
+        format!("file{ascii}")
+    } else {
+        ascii.to_string()
+    };
+    let original: String = filename.chars().filter(|c| !c.is_control()).collect();
+    let original = original.trim();
+    let mut value = format!("attachment; filename=\"{ascii}\"");
+    if !original.is_empty() {
+        let mut encoded = String::new();
+        for b in original.bytes() {
+            if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+                encoded.push(b as char);
+            } else {
+                encoded.push_str(&format!("%{b:02X}"));
+            }
+        }
+        value.push_str(&format!("; filename*=UTF-8''{encoded}"));
+    }
+    axum::http::HeaderValue::from_str(&value)
         .unwrap_or_else(|_| axum::http::HeaderValue::from_static("attachment; filename=\"file\""))
 }
 
+/// Inert image types a remote may declare for an avatar we can't sniff.
+/// None of these can carry script.
+const AVATAR_DECLARED_TYPES: &[&str] = &[
+    "image/svg+xml", // script-capable as a document, hence always sandboxed
+    "image/avif",
+    "image/heic",
+    "image/heif",
+    "image/bmp",
+    "image/x-icon",
+    "image/vnd.microsoft.icon",
+];
+
 /// Headers for an agent avatar, or `None` (serve a 404, so the UI falls
-/// back to initials). Bytes sniffed as a raster image are served inline as
-/// that type. Otherwise only a remote that declares exactly `image/svg+xml`
-/// is served inline — sandboxed, so it can't run script on our origin. Any
-/// other declared type is ignored: we don't control it.
+/// back to initials). Bytes sniffed by [`avatar_mime`] are served inline as
+/// that type. Otherwise a remote may declare one of
+/// [`AVATAR_DECLARED_TYPES`] (exactly, as a single clean type); anything
+/// else it claims is ignored — we don't control it. Declared types get the
+/// sandboxed file CSP, and every response carries `nosniff`.
 fn avatar_response_headers(data: &[u8], declared: Option<&str>) -> Option<HeaderMap> {
-    let mime = match avatar_mime(data) {
-        Some(m) => m,
-        None if declared.is_some_and(|d| is_single_mime_token(d) && mime_essence(d) == "image/svg+xml") => {
-            "image/svg+xml"
+    let (mime, sandbox) = match avatar_mime(data) {
+        Some(m) => (m, needs_document_sandbox(m)),
+        None => {
+            let d = declared.filter(|d| is_single_mime_token(d))?;
+            let essence = mime_essence(d);
+            let m = AVATAR_DECLARED_TYPES.iter().copied().find(|t| *t == essence)?;
+            (m, true)
         }
-        None => return None,
     };
     let mut h = HeaderMap::new();
     h.insert("content-type", axum::http::HeaderValue::from_static(mime));
+    h.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
     // The URL carries a version stamp (?v=), so long client caching is safe.
     h.insert("cache-control", axum::http::HeaderValue::from_static("private, max-age=86400"));
-    if needs_document_sandbox(mime) {
+    if sandbox {
         h.insert("content-security-policy", axum::http::HeaderValue::from_static(FILE_RESPONSE_CSP));
     }
     Some(h)
@@ -4915,9 +4955,31 @@ fn avatar_mime(data: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         Some("image/webp")
+    } else if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        // ISO-BMFF image: the major brand names the format.
+        match &data[8..12] {
+            b"avif" | b"avis" => Some("image/avif"),
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" => Some("image/heic"),
+            b"mif1" | b"msf1" => Some("image/heif"),
+            _ => None,
+        }
+    } else if data.len() >= 26 && data.starts_with(b"BM") {
+        // "BM" alone is too common a prefix; require a plausible header
+        // (reserved bytes zero, DIB header size of a known BMP variant).
+        let dib = u32::from_le_bytes([data[14], data[15], data[16], data[17]]);
+        (data[6..10] == [0, 0, 0, 0] && matches!(dib, 12 | 40 | 52 | 56 | 108 | 124))
+            .then_some("image/bmp")
+    } else if data.len() >= 6 && data.starts_with(&[0, 0, 1, 0]) && data[4..6] != [0, 0] {
+        Some("image/x-icon")
     } else {
         None
     }
+}
+
+/// Dial-in avatars are stored only in formats every client can draw; the
+/// wider sniffing in [`avatar_mime`] is for proxying remote avatars.
+fn dial_in_avatar_type_ok(data: &[u8]) -> bool {
+    matches!(avatar_mime(data), Some("image/png" | "image/jpeg" | "image/gif" | "image/webp"))
 }
 
 fn dial_in_avatar_path(data_dir: &std::path::Path, agent_id: &str) -> std::path::PathBuf {
@@ -4936,7 +4998,7 @@ fn store_dial_in_avatar(state: &AppState, agent_id: &str, avatar: &Value) -> Opt
         return None;
     }
     let data = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
-    if data.is_empty() || data.len() > MAX_AGENT_AVATAR_BYTES || avatar_mime(&data).is_none() {
+    if data.is_empty() || data.len() > MAX_AGENT_AVATAR_BYTES || !dial_in_avatar_type_ok(&data) {
         return None;
     }
     let digest = Sha256::digest(&data);
@@ -5014,7 +5076,8 @@ async fn agent_avatar(
         let data = tokio::fs::read(path)
             .await
             .map_err(|_| err(StatusCode::NOT_FOUND, "No profile picture"))?;
-        // Dial-in avatars are stored raster-only, so no declared type.
+        // Dial-in avatars are stored as PNG/JPEG/GIF/WebP only
+        // (dial_in_avatar_type_ok), so no declared type.
         let resp_headers = avatar_response_headers(&data, None)
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "No profile picture"))?;
         return Ok((resp_headers, data).into_response());
@@ -7255,7 +7318,10 @@ mod tests {
         let h = response.headers();
         assert_eq!(h["content-type"], "application/octet-stream");
         assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
-        assert_eq!(h["content-disposition"], "attachment; filename=\"abX-Evil: 1.txt\"");
+        assert_eq!(
+            h["content-disposition"],
+            "attachment; filename=\"abX-Evil: 1.txt\"; filename*=UTF-8''a%22bX-Evil%3A%201.txt"
+        );
         assert!(h.get("x-evil").is_none());
     }
 
@@ -7274,8 +7340,7 @@ mod tests {
         let h = file_response_headers("", "");
         assert_eq!(h["content-type"], "application/octet-stream");
         assert_eq!(h["content-disposition"], "attachment; filename=\"file\"");
-        assert_eq!(attachment_disposition("\"\r\n\\"), "attachment; filename=\"file\"");
-        assert_eq!(attachment_disposition("résumé.pdf"), "attachment; filename=\"rsum.pdf\"");
+        assert_eq!(attachment_disposition("\"\r\n\\"), "attachment; filename=\"file\"; filename*=UTF-8''%22%5C");
     }
 
     #[test]
@@ -7285,6 +7350,7 @@ mod tests {
         for declared in [None, Some("text/html")] {
             let h = avatar_response_headers(png, declared).unwrap();
             assert_eq!(h["content-type"], "image/png");
+            assert_eq!(h["x-content-type-options"], "nosniff");
             assert!(h.get("content-disposition").is_none());
             assert!(h.get("content-security-policy").is_none());
         }
@@ -7292,13 +7358,56 @@ mod tests {
         let h = avatar_response_headers(b"<svg/>", Some("image/svg+xml; charset=utf-8")).unwrap();
         assert_eq!(h["content-type"], "image/svg+xml");
         assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        // Declared inert types (exact, case-insensitive) render inline, sandboxed.
+        for (declared, want) in [("image/avif", "image/avif"), ("IMAGE/X-ICON", "image/x-icon"),
+                                 ("image/vnd.microsoft.icon", "image/vnd.microsoft.icon"),
+                                 ("image/heic", "image/heic"), ("image/bmp", "image/bmp")] {
+            let h = avatar_response_headers(b"opaque", Some(declared)).unwrap();
+            assert_eq!(h["content-type"], want);
+            assert_eq!(h["x-content-type-options"], "nosniff");
+            assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        }
         // Anything else is a miss (404), never echoed inline.
         let html = &b"<html><script>alert(1)</script></html>"[..];
-        for declared in [None, Some("text/html"), Some("image/png, text/html"), Some("image/svg+xml,text/html")] {
+        for declared in [None, Some("text/html"), Some("image/png, text/html"), Some("image/svg+xml,text/html"),
+                         Some("image/avif,text/html"), Some("image/avifx"), Some("image/tiff")] {
             assert!(avatar_response_headers(html, declared).is_none(), "{declared:?}");
         }
         // Dial-in (no declared type): non-raster is a miss.
         assert!(avatar_response_headers(b"<svg/>", None).is_none());
+    }
+
+    #[test]
+    fn avatar_mime_sniffs_iso_bmff_bmp_and_ico() {
+        assert_eq!(avatar_mime(b"\0\0\0\x1cftypavif\0\0\0\0"), Some("image/avif"));
+        assert_eq!(avatar_mime(b"\0\0\0\x18ftypheic\0\0\0\0"), Some("image/heic"));
+        assert_eq!(avatar_mime(b"\0\0\0\x18ftypmif1\0\0\0\0"), Some("image/heif"));
+        assert_eq!(avatar_mime(b"\0\0\0\x18ftypisom\0\0\0\0"), None, "mp4 is not an avatar");
+        let mut bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+        bmp.resize(30, 0);
+        assert_eq!(avatar_mime(&bmp), Some("image/bmp"));
+        assert_eq!(avatar_mime(b"BMW is a car, not a bitmap header at all"), None);
+        assert_eq!(avatar_mime(b"\0\0\x01\0\x01\0\x10\x10"), Some("image/x-icon"));
+        assert_eq!(avatar_mime(b"\0\0\x01\0\0\0"), None);
+        // Storage for dial-in avatars stays on the universally drawable set.
+        assert!(dial_in_avatar_type_ok(b"\x89PNG\r\n\x1a\nrest"));
+        assert!(!dial_in_avatar_type_ok(b"\0\0\0\x18ftypheic\0\0\0\0"));
+        assert!(!dial_in_avatar_type_ok(&bmp));
+        assert!(!dial_in_avatar_type_ok(b"\0\0\x01\0\x01\0\x10\x10"));
+    }
+
+    #[test]
+    fn attachment_disposition_adds_rfc5987_utf8_name() {
+        let d = |n: &str| attachment_disposition(n).to_str().unwrap().to_string();
+        assert_eq!(d("report.pdf"), "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf");
+        assert_eq!(d("résumé.pdf"), "attachment; filename=\"rsum.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf");
+        assert_eq!(d("报告.pdf"), "attachment; filename=\"file.pdf\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A.pdf");
+        assert_eq!(d("报告"), "attachment; filename=\"file\"; filename*=UTF-8''%E6%8A%A5%E5%91%8A");
+        assert_eq!(d(""), "attachment; filename=\"file\"");
+        // CR/LF and quotes can't break out of either parameter.
+        let hostile = d("a\"b\r\nX-Evil: 1.txt");
+        assert_eq!(hostile, "attachment; filename=\"abX-Evil: 1.txt\"; filename*=UTF-8''a%22bX-Evil%3A%201.txt");
+        assert!(!hostile.contains('\r') && !hostile.contains('\n'));
     }
 
     #[test]
@@ -7447,7 +7556,7 @@ mod tests {
         assert!(h.get("content-disposition").is_none());
         let csp = h["content-security-policy"].to_str().unwrap();
         assert_eq!(csp, FILE_RESPONSE_CSP);
-        for directive in ["default-src 'none'", "frame-ancestors 'none'", "sandbox"] {
+        for directive in ["default-src 'none'", "frame-ancestors 'none'", "sandbox allow-downloads"] {
             assert!(csp.contains(directive), "{directive}");
         }
         assert!(!csp.contains("script-src"));
