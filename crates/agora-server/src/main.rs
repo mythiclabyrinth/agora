@@ -12,7 +12,10 @@
 //! redirects back to). `AGORA_ADMIN_LOGIN_ENABLED=false` hides the admin-key
 //! login controls without invalidating the key. Sign in with Apple (native iOS flow):
 //! `AGORA_APPLE_ALLOWED_EMAILS` (comma-separated) and optionally
-//! `AGORA_APPLE_BUNDLE_ID`. All are persisted into config.json so dial-in
+//! `AGORA_APPLE_BUNDLE_ID`. Behind a reverse proxy that overwrites a
+//! client-IP header, `AGORA_TRUSTED_PROXY_HEADER` (e.g. `x-real-ip`) keys
+//! rate limits per visitor; `AGORA_HSTS=true` sends Strict-Transport-Security
+//! (HTTPS-only deployments). All are persisted into config.json so dial-in
 //! bridges and printed URLs agree with what the platform routes to.
 
 use std::path::PathBuf;
@@ -97,6 +100,14 @@ fn apply_env_overrides(data_dir: &std::path::Path) -> anyhow::Result<()> {
     let apple_emails = env("AGORA_APPLE_ALLOWED_EMAILS");
     let apple_bundle_id = env("AGORA_APPLE_BUNDLE_ID");
     let public_url = env("AGORA_PUBLIC_URL");
+    // Unlike the other overrides, a present-but-empty value (or "off") is an
+    // explicit clear: the value persists in config.json, and an operator who
+    // finds their proxy passes the header through must be able to turn this
+    // back off without editing the volume.
+    let trusted_proxy_header = trusted_proxy_header_override(
+        std::env::var("AGORA_TRUSTED_PROXY_HEADER").ok(),
+    );
+    let hsts = parse_bool_override("AGORA_HSTS", env("AGORA_HSTS"))?;
     let admin_login_enabled = parse_bool_override(
         "AGORA_ADMIN_LOGIN_ENABLED",
         env("AGORA_ADMIN_LOGIN_ENABLED"),
@@ -110,10 +121,12 @@ fn apply_env_overrides(data_dir: &std::path::Path) -> anyhow::Result<()> {
         &apple_emails,
         &apple_bundle_id,
         &public_url,
+        &trusted_proxy_header,
     ]
     .iter()
     .all(|v| v.is_none())
         && admin_login_enabled.is_none()
+        && hsts.is_none()
     {
         return Ok(());
     }
@@ -158,8 +171,38 @@ fn apply_env_overrides(data_dir: &std::path::Path) -> anyhow::Result<()> {
         if let Some(v) = admin_login_enabled {
             c.admin_login_enabled = v;
         }
+        if let Some(v) = trusted_proxy_header {
+            c.trusted_proxy_header = v;
+        }
+        if let Some(v) = hsts {
+            c.hsts = v;
+        }
     });
     Ok(())
+}
+
+/// `AGORA_TRUSTED_PROXY_HEADER` → the header name to store. Unset → no
+/// change; empty, `off` or `none` → clear (back to the socket peer).
+/// An invalid header name is warned about and stored as disabled.
+fn trusted_proxy_header_override(value: Option<String>) -> Option<String> {
+    value.map(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        if v.is_empty() || v == "off" || v == "none" {
+            return String::new();
+        }
+        // RFC 9110 field-name = token (what http::HeaderName accepts).
+        let is_token = v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !is_token {
+            tracing::warn!(
+                "AGORA_TRUSTED_PROXY_HEADER={v:?} is not a valid header name; \
+                 per-visitor rate limiting stays disabled"
+            );
+            return String::new();
+        }
+        v
+    })
 }
 
 fn parse_bool_override(name: &str, value: Option<String>) -> anyhow::Result<Option<bool>> {
@@ -176,7 +219,16 @@ fn parse_bool_override(name: &str, value: Option<String>) -> anyhow::Result<Opti
 
 #[cfg(test)]
 mod tests {
-    use super::parse_bool_override;
+    use super::{parse_bool_override, trusted_proxy_header_override};
+
+    #[test]
+    fn trusted_proxy_header_override_can_set_and_clear() {
+        assert_eq!(trusted_proxy_header_override(None), None);
+        assert_eq!(trusted_proxy_header_override(Some(" X-Real-IP ".into())), Some("x-real-ip".into()));
+        for clear in ["", "  ", "off", "NONE", "x real ip", "x-real-ip:"] {
+            assert_eq!(trusted_proxy_header_override(Some(clear.into())), Some(String::new()), "{clear:?}");
+        }
+    }
 
     #[test]
     fn admin_login_env_override_accepts_only_booleans() {
