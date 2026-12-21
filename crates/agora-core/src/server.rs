@@ -94,10 +94,13 @@ struct Buckets {
     last_sweep: Instant,
 }
 
-/// Distinct keys tracked at once. When full, a new key evicts the oldest
-/// bucket instead of being refused or pooled: under key churn the worst case
-/// is that an attacker's own old buckets are forgotten (they could rotate
-/// keys anyway), never that legitimate newcomers get locked out. ~5 MB.
+/// Distinct keys tracked at once, per limiter. When full, a new key evicts
+/// the oldest bucket instead of being refused or pooled. This is fail-open
+/// by design: mass key churn forgets old buckets — the attacker's own (they
+/// could rotate keys anyway) and other clients' alike, resetting their
+/// budgets — but never locks legitimate newcomers out. Memory: the map plus
+/// an order queue of up to 2× entries, roughly 10–15 MB per limiter at
+/// capacity, across the four limiters (auth, upload, two Jarvis).
 const RATE_MAX_KEYS: usize = 65_536;
 
 impl RateLimiter {
@@ -159,11 +162,12 @@ impl RateLimiter {
 /// Rate-limit key for a request: the client IP. `run()` always serves with
 /// connect info, so the peer address is present on every transport.
 ///
-/// When the operator names a `trusted_proxy_header`, its value is used
-/// instead — but only if it parses as a single IP address. Anything else
-/// (missing, a list, garbage) falls back to the socket peer, so a malformed
-/// header can't mint fresh buckets. With no header configured, client-sent
-/// forwarding headers are ignored entirely: they are trivially forged.
+/// When the operator names a `trusted_proxy_header`, the last element of its
+/// last value is used instead (where an appending proxy puts its own entry),
+/// if that parses as an IP address. Missing or unparseable values fall back
+/// to the socket peer (logged once), so a malformed header can't mint fresh
+/// buckets. With no header configured, client-sent forwarding headers are
+/// ignored entirely: they are trivially forged.
 fn rate_key(state: &AppState, peer: &SocketAddr, headers: &HeaderMap) -> String {
     ip_bucket(client_ip(&state.config.trusted_proxy_header(), peer, headers))
 }
@@ -189,11 +193,29 @@ fn client_ip(trusted_header: &str, peer: &SocketAddr, headers: &HeaderMap) -> st
     if name.is_empty() {
         return peer.ip();
     }
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
-        .unwrap_or_else(|| peer.ip())
+    // A proxy that appends (rather than replaces) puts its value last, both
+    // across repeated header lines and within a comma list — so the last
+    // element is the one the client can't forge.
+    let Some(last) = headers.get_all(name).iter().last() else {
+        return peer.ip();
+    };
+    let parsed = last
+        .to_str()
+        .ok()
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok());
+    parsed.unwrap_or_else(|| {
+        // Present but unusable means the proxy setup doesn't match the
+        // config; every such request falls back to the shared peer bucket.
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                "trusted proxy header {name:?} is present but not an IP address; \
+                 rate limits fall back to the connecting address"
+            );
+        }
+        peer.ip()
+    })
 }
 
 #[derive(Clone)]
@@ -474,9 +496,26 @@ const FILE_RESPONSE_CSP: &str =
 /// policy can stop some browsers' built-in media viewers loading them, so
 /// they are left alone. SVG is an image type that *is* a script-capable
 /// document.
+///
+/// Anything that isn't one clean `type/subtype` token (e.g. the comma list
+/// `image/png, text/html`, where browsers use the last type) is treated as
+/// script-capable.
 fn needs_document_sandbox(mime: &str) -> bool {
-    let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    essence.starts_with("image/svg") || !(essence.starts_with("image/") || inline_video_mime(&essence))
+    !is_single_mime_token(mime) || {
+        let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        essence.starts_with("image/svg") || !(essence.starts_with("image/") || inline_video_mime(&essence))
+    }
+}
+
+/// True for one `type/subtype` (optionally with `;` parameters and no
+/// commas) whose parts are RFC 9110 tokens.
+fn is_single_mime_token(mime: &str) -> bool {
+    if mime.contains(',') {
+        return false;
+    }
+    let essence = mime.split(';').next().unwrap_or("").trim();
+    let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    matches!(essence.split_once('/'), Some((t, sub)) if token(t) && token(sub))
 }
 
 /// App-wide CSP. Deliberately framing-only: no script/style/connect rules,
@@ -3442,7 +3481,7 @@ async fn stream_file(
             FILE_RESPONSE_CSP.parse().unwrap(),
         );
     }
-    if !mime.starts_with("image/") && !inline_video_mime(mime) {
+    if !is_single_mime_token(mime) || (!mime.starts_with("image/") && !inline_video_mime(mime)) {
         let filename = meta["filename"].as_str().unwrap_or("file");
         resp_headers.insert(
             "content-disposition",
@@ -4924,6 +4963,10 @@ async fn agent_avatar(
         let mut resp_headers = HeaderMap::new();
         resp_headers.insert("content-type", mime.parse().unwrap());
         resp_headers.insert("cache-control", "private, max-age=86400".parse().unwrap());
+        // avatar_mime only yields raster types today; keep the check anyway.
+        if needs_document_sandbox(mime) {
+            resp_headers.insert("content-security-policy", FILE_RESPONSE_CSP.parse().unwrap());
+        }
         return Ok((resp_headers, data).into_response());
     }
     let conn = state
@@ -4943,6 +4986,9 @@ async fn agent_avatar(
             tracing::debug!("avatar proxy for {agent_id}: {e}");
             err(StatusCode::NOT_FOUND, "No profile picture")
         })?;
+    // Prefer the type sniffed from the bytes for raster images over the
+    // remote's declared string, which we don't control.
+    let mime = avatar_mime(&data).map(str::to_string).unwrap_or(mime);
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(
         "content-type",
@@ -7119,8 +7165,16 @@ mod tests {
         // Configured: the named header (case-insensitive, trimmed) wins.
         assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "203.0.113.9");
         assert_eq!(client_ip(" X-Real-IP ", &peer, &headers).to_string(), "203.0.113.9");
+        // A comma list (an appending proxy) yields its last element.
+        headers.insert("x-real-ip", "203.0.113.9, 198.51.100.4".parse().unwrap());
+        assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "198.51.100.4");
+        // Repeated header lines: the last one (the proxy's) wins over a
+        // client-sent duplicate that arrives first.
+        headers.insert("x-real-ip", "6.6.6.6".parse().unwrap());
+        headers.append("x-real-ip", "198.51.100.5".parse().unwrap());
+        assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "198.51.100.5");
         // Malformed or missing values fall back to the peer.
-        for bad in ["not-an-ip", "203.0.113.9, 10.0.0.1", ""] {
+        for bad in ["not-an-ip", "203.0.113.9, garbage", ""] {
             headers.insert("x-real-ip", bad.parse().unwrap());
             assert_eq!(client_ip("x-real-ip", &peer, &headers).to_string(), "10.0.0.7", "{bad:?}");
         }
@@ -7132,10 +7186,12 @@ mod tests {
     #[test]
     fn document_sandbox_targets_script_capable_types_only() {
         for m in ["image/svg+xml", "IMAGE/SVG+XML; charset=utf-8", "text/html", "application/xhtml+xml",
-                  "application/pdf", "application/octet-stream", "text/xml", ""] {
+                  "application/pdf", "application/octet-stream", "text/xml", "",
+                  "image/png, text/html", "image/png,image/svg+xml", "video/mp4,text/html",
+                  "image/", "image", "image/png garbage"] {
             assert!(needs_document_sandbox(m), "{m:?}");
         }
-        for m in ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4"] {
+        for m in ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "image/png; q=1"] {
             assert!(!needs_document_sandbox(m), "{m:?}");
         }
     }

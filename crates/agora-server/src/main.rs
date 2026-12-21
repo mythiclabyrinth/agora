@@ -183,10 +183,25 @@ fn apply_env_overrides(data_dir: &std::path::Path) -> anyhow::Result<()> {
 
 /// `AGORA_TRUSTED_PROXY_HEADER` → the header name to store. Unset → no
 /// change; empty, `off` or `none` → clear (back to the socket peer).
+/// An invalid header name is warned about and stored as disabled.
 fn trusted_proxy_header_override(value: Option<String>) -> Option<String> {
     value.map(|v| {
         let v = v.trim().to_ascii_lowercase();
-        if v == "off" || v == "none" { String::new() } else { v }
+        if v.is_empty() || v == "off" || v == "none" {
+            return String::new();
+        }
+        // RFC 9110 field-name = token (what http::HeaderName accepts).
+        let is_token = v
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !is_token {
+            tracing::warn!(
+                "AGORA_TRUSTED_PROXY_HEADER={v:?} is not a valid header name; \
+                 per-visitor rate limiting stays disabled"
+            );
+            return String::new();
+        }
+        v
     })
 }
 
@@ -210,7 +225,7 @@ mod tests {
     fn trusted_proxy_header_override_can_set_and_clear() {
         assert_eq!(trusted_proxy_header_override(None), None);
         assert_eq!(trusted_proxy_header_override(Some(" X-Real-IP ".into())), Some("x-real-ip".into()));
-        for clear in ["", "  ", "off", "NONE"] {
+        for clear in ["", "  ", "off", "NONE", "x real ip", "x-real-ip:"] {
             assert_eq!(trusted_proxy_header_override(Some(clear.into())), Some(String::new()), "{clear:?}");
         }
     }

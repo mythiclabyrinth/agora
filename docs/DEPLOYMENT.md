@@ -119,7 +119,10 @@ railway logs                            # "Admin key: ..." is printed on first b
   edge, so by default all visitors share one sign-in/upload budget. Railway
   documents `X-Real-IP` as the client's address
   ([specs](https://docs.railway.com/networking/public-networking/specs-and-limits));
-  `AGORA_TRUSTED_PROXY_HEADER=x-real-ip` keys limits by it. Only enable this
+  `AGORA_TRUSTED_PROXY_HEADER=x-real-ip` keys limits by it (the last
+  comma-separated entry of the last such header is used — where an
+  appending proxy puts its own value; an unparseable value falls back to
+  the shared bucket and logs a warning once). Only enable this
   once you've confirmed the edge overwrites a client-sent `X-Real-IP` (send
   one with `curl -H 'X-Real-IP: 1.2.3.4'` and check it doesn't reach the
   app unchanged) — a passed-through header would let anyone pick a fresh
