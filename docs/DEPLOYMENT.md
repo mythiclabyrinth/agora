@@ -122,7 +122,11 @@ railway logs                            # "Admin key: ..." is printed on first b
   `AGORA_TRUSTED_PROXY_HEADER=x-real-ip` keys limits by it (the last
   comma-separated entry of the last such header is used — where an
   appending proxy puts its own value; an unparseable value falls back to
-  the shared bucket and logs a warning once). Only enable this
+  the shared bucket and logs a warning once). That assumes one trusted
+  hop: behind a second proxy (e.g. Cloudflare in front of Railway) the last
+  entry is the outer proxy's address and all visitors share one bucket
+  again — use a header the outermost edge sets to the true client. Only
+  enable this
   once you've confirmed the edge overwrites a client-sent `X-Real-IP` (send
   one with `curl -H 'X-Real-IP: 1.2.3.4'` and check it doesn't reach the
   app unchanged) — a passed-through header would let anyone pick a fresh

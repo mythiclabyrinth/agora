@@ -164,7 +164,11 @@ impl RateLimiter {
 ///
 /// When the operator names a `trusted_proxy_header`, the last element of its
 /// last value is used instead (where an appending proxy puts its own entry),
-/// if that parses as an IP address. Missing or unparseable values fall back
+/// if that parses as an IP address. This assumes a single trusted hop: the
+/// last element is the peer seen by the *nearest* proxy. Behind two proxies
+/// (e.g. Cloudflare → Railway) an appended list ends in the outer proxy's
+/// address and everyone collapses into one bucket again — use a header the
+/// edge sets to the true client instead (`x-real-ip` on Railway alone). Missing or unparseable values fall back
 /// to the socket peer (logged once), so a malformed header can't mint fresh
 /// buckets. With no header configured, client-sent forwarding headers are
 /// ignored entirely: they are trivially forged.
@@ -502,7 +506,7 @@ const FILE_RESPONSE_CSP: &str =
 /// script-capable.
 fn needs_document_sandbox(mime: &str) -> bool {
     !is_single_mime_token(mime) || {
-        let essence = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let essence = mime_essence(mime);
         essence.starts_with("image/svg") || !(essence.starts_with("image/") || inline_video_mime(&essence))
     }
 }
@@ -516,6 +520,78 @@ fn is_single_mime_token(mime: &str) -> bool {
     let essence = mime.split(';').next().unwrap_or("").trim();
     let token = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
     matches!(essence.split_once('/'), Some((t, sub)) if token(t) && token(sub))
+}
+
+/// Lowercased `type/subtype` with parameters stripped.
+fn mime_essence(mime: &str) -> String {
+    mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+/// Headers for serving a stored upload. Never panics on odd stored values:
+/// a MIME that isn't one clean, header-safe token is served as an
+/// `application/octet-stream` download (with the sandbox), and the filename
+/// is scrubbed so the `Content-Disposition` header always parses. Raster
+/// images, SVG (sandboxed) and the inline video types stay inline so chat
+/// previews keep working.
+fn file_response_headers(mime: &str, filename: &str) -> HeaderMap {
+    let value = axum::http::HeaderValue::from_str(mime.trim()).ok().filter(|_| is_single_mime_token(mime));
+    let (mime, value) = match value {
+        Some(v) => (mime.trim(), v),
+        None => ("application/octet-stream", axum::http::HeaderValue::from_static("application/octet-stream")),
+    };
+    let essence = mime_essence(mime);
+    let mut h = HeaderMap::new();
+    h.insert("content-type", value);
+    h.insert("accept-ranges", axum::http::HeaderValue::from_static("bytes"));
+    h.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
+    // Uploads are user-controlled. An SVG (or anything else a browser might
+    // render as a document) opened directly must not run script on our
+    // origin. `<img>` embedding is unaffected: CSP on a subresource doesn't
+    // govern how the embedding page renders it.
+    if needs_document_sandbox(mime) {
+        h.insert("content-security-policy", axum::http::HeaderValue::from_static(FILE_RESPONSE_CSP));
+    }
+    if !(essence.starts_with("image/") || inline_video_mime(&essence)) {
+        h.insert("content-disposition", attachment_disposition(filename));
+    }
+    h
+}
+
+/// `attachment; filename="…"` with quotes, backslashes and control
+/// characters removed (non-ASCII is dropped too, keeping the value a plain
+/// header token); falls back to `file`.
+fn attachment_disposition(filename: &str) -> axum::http::HeaderValue {
+    let clean: String = filename
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control() && *c != '"' && *c != '\\')
+        .collect();
+    let clean = clean.trim();
+    let clean = if clean.is_empty() { "file" } else { clean };
+    axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{clean}\""))
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("attachment; filename=\"file\""))
+}
+
+/// Headers for an agent avatar, or `None` (serve a 404, so the UI falls
+/// back to initials). Bytes sniffed as a raster image are served inline as
+/// that type. Otherwise only a remote that declares exactly `image/svg+xml`
+/// is served inline — sandboxed, so it can't run script on our origin. Any
+/// other declared type is ignored: we don't control it.
+fn avatar_response_headers(data: &[u8], declared: Option<&str>) -> Option<HeaderMap> {
+    let mime = match avatar_mime(data) {
+        Some(m) => m,
+        None if declared.is_some_and(|d| is_single_mime_token(d) && mime_essence(d) == "image/svg+xml") => {
+            "image/svg+xml"
+        }
+        None => return None,
+    };
+    let mut h = HeaderMap::new();
+    h.insert("content-type", axum::http::HeaderValue::from_static(mime));
+    // The URL carries a version stamp (?v=), so long client caching is safe.
+    h.insert("cache-control", axum::http::HeaderValue::from_static("private, max-age=86400"));
+    if needs_document_sandbox(mime) {
+        h.insert("content-security-policy", axum::http::HeaderValue::from_static(FILE_RESPONSE_CSP));
+    }
+    Some(h)
 }
 
 /// App-wide CSP. Deliberately framing-only: no script/style/connect rules,
@@ -3465,29 +3541,9 @@ async fn stream_file(
         .map_err(|_| err(StatusCode::NOT_FOUND, "File content missing"))?;
     let size = file.metadata().await
         .map_err(|_| err(StatusCode::NOT_FOUND, "File content missing"))?.len();
-    let mime = meta["mime"].as_str().filter(|m| !m.is_empty()).unwrap_or("application/octet-stream");
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert("content-type", mime.parse().unwrap());
-    resp_headers.insert("accept-ranges", "bytes".parse().unwrap());
-    resp_headers.insert("x-content-type-options", "nosniff".parse().unwrap());
-    // Uploads are user-controlled. An SVG (or anything else a browser might
-    // render as a document) opened directly must not run script on our
-    // origin, so those get a sandboxed, script-less policy. `<img>` embedding
-    // is unaffected: CSP on a subresource doesn't govern how the embedding
-    // page renders it.
-    if needs_document_sandbox(mime) {
-        resp_headers.insert(
-            "content-security-policy",
-            FILE_RESPONSE_CSP.parse().unwrap(),
-        );
-    }
-    if !is_single_mime_token(mime) || (!mime.starts_with("image/") && !inline_video_mime(mime)) {
-        let filename = meta["filename"].as_str().unwrap_or("file");
-        resp_headers.insert(
-            "content-disposition",
-            format!("attachment; filename=\"{filename}\"").parse().unwrap(),
-        );
-    }
+    let mime = meta["mime"].as_str().unwrap_or_default();
+    let filename = meta["filename"].as_str().unwrap_or_default();
+    let mut resp_headers = file_response_headers(mime, filename);
     let range = headers.get("range").and_then(|v| v.to_str().ok());
     let (status, start, length) = match range {
         Some(raw) => match byte_range(raw, size) {
@@ -4958,15 +5014,9 @@ async fn agent_avatar(
         let data = tokio::fs::read(path)
             .await
             .map_err(|_| err(StatusCode::NOT_FOUND, "No profile picture"))?;
-        let mime = avatar_mime(&data)
+        // Dial-in avatars are stored raster-only, so no declared type.
+        let resp_headers = avatar_response_headers(&data, None)
             .ok_or_else(|| err(StatusCode::NOT_FOUND, "No profile picture"))?;
-        let mut resp_headers = HeaderMap::new();
-        resp_headers.insert("content-type", mime.parse().unwrap());
-        resp_headers.insert("cache-control", "private, max-age=86400".parse().unwrap());
-        // avatar_mime only yields raster types today; keep the check anyway.
-        if needs_document_sandbox(mime) {
-            resp_headers.insert("content-security-policy", FILE_RESPONSE_CSP.parse().unwrap());
-        }
         return Ok((resp_headers, data).into_response());
     }
     let conn = state
@@ -4979,29 +5029,15 @@ async fn agent_avatar(
     let base = pantheo_http_base(&conn.url)
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "No HTTP address for the agent's instance"))?;
     let url = format!("{base}/admin/api/agents/{agent_id}/avatar");
-    let (mime, data) = tokio::task::spawn_blocking(move || fetch_avatar(&url, &conn.token))
+    let (remote_mime, data) = tokio::task::spawn_blocking(move || fetch_avatar(&url, &conn.token))
         .await
         .map_err(|_| err(StatusCode::BAD_GATEWAY, "Avatar fetch failed"))?
         .map_err(|e| {
             tracing::debug!("avatar proxy for {agent_id}: {e}");
             err(StatusCode::NOT_FOUND, "No profile picture")
         })?;
-    // Prefer the type sniffed from the bytes for raster images over the
-    // remote's declared string, which we don't control.
-    let mime = avatar_mime(&data).map(str::to_string).unwrap_or(mime);
-    let mut resp_headers = HeaderMap::new();
-    resp_headers.insert(
-        "content-type",
-        mime.parse()
-            .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
-    );
-    // The URL carries a version stamp (?v=), so long client caching is safe.
-    resp_headers.insert("cache-control", "private, max-age=86400".parse().unwrap());
-    // The remote instance picks the content type; an SVG or HTML "avatar"
-    // opened directly must not run script on our origin.
-    if needs_document_sandbox(&mime) {
-        resp_headers.insert("content-security-policy", FILE_RESPONSE_CSP.parse().unwrap());
-    }
+    let resp_headers = avatar_response_headers(&data, Some(&remote_mime))
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "No profile picture"))?;
     Ok((resp_headers, data).into_response())
 }
 
@@ -7194,6 +7230,75 @@ mod tests {
         for m in ["image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "image/png; q=1"] {
             assert!(!needs_document_sandbox(m), "{m:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn file_endpoint_survives_unparseable_mime_and_hostile_filename() {
+        let (state, _dir) = test_state();
+        let store = &state.hub.store;
+        store.create_user("ana", "Ana", None, "member").unwrap();
+        let group = store.create_group("Media", "", Some("ana"));
+        let channel = store.create_channel(group["id"].as_str().unwrap(), "odd", "");
+        let message = store.add_message(
+            channel["id"].as_str().unwrap(), "odd", "user", "ana", None, None,
+            &[NewAttachment {
+                filename: "a\"b\r\nX-Evil: 1.txt".into(),
+                mime: "text/html\u{1}\r\n".into(),
+                data: b"<script>alert(1)</script>".to_vec(),
+            }],
+        );
+        let file_id = message["attachments"][0]["id"].as_str().unwrap().to_string();
+        let response = get_file(
+            State(state.clone()), Path(file_id), Query(HashMap::new()), session_headers(&state, "ana"),
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let h = response.headers();
+        assert_eq!(h["content-type"], "application/octet-stream");
+        assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        assert_eq!(h["content-disposition"], "attachment; filename=\"abX-Evil: 1.txt\"");
+        assert!(h.get("x-evil").is_none());
+    }
+
+    #[test]
+    fn file_response_headers_inline_only_for_clean_raster_svg_and_video() {
+        let h = file_response_headers("image/png", "p.png");
+        assert_eq!(h["content-type"], "image/png");
+        assert!(h.get("content-disposition").is_none() && h.get("content-security-policy").is_none());
+        let h = file_response_headers("IMAGE/SVG+XML", "s.svg");
+        assert!(h.get("content-disposition").is_none());
+        assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        let h = file_response_headers("image/png, text/html", "x");
+        assert_eq!(h["content-type"], "application/octet-stream");
+        assert!(h.get("content-disposition").is_some());
+        assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        let h = file_response_headers("", "");
+        assert_eq!(h["content-type"], "application/octet-stream");
+        assert_eq!(h["content-disposition"], "attachment; filename=\"file\"");
+        assert_eq!(attachment_disposition("\"\r\n\\"), "attachment; filename=\"file\"");
+        assert_eq!(attachment_disposition("résumé.pdf"), "attachment; filename=\"rsum.pdf\"");
+    }
+
+    #[test]
+    fn avatar_headers_inline_only_for_sniffed_raster_or_declared_svg() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        // Sniffed raster wins over whatever the remote declares.
+        for declared in [None, Some("text/html")] {
+            let h = avatar_response_headers(png, declared).unwrap();
+            assert_eq!(h["content-type"], "image/png");
+            assert!(h.get("content-disposition").is_none());
+            assert!(h.get("content-security-policy").is_none());
+        }
+        // A remote SVG avatar still renders inline, sandboxed.
+        let h = avatar_response_headers(b"<svg/>", Some("image/svg+xml; charset=utf-8")).unwrap();
+        assert_eq!(h["content-type"], "image/svg+xml");
+        assert_eq!(h["content-security-policy"], FILE_RESPONSE_CSP);
+        // Anything else is a miss (404), never echoed inline.
+        let html = &b"<html><script>alert(1)</script></html>"[..];
+        for declared in [None, Some("text/html"), Some("image/png, text/html"), Some("image/svg+xml,text/html")] {
+            assert!(avatar_response_headers(html, declared).is_none(), "{declared:?}");
+        }
+        // Dial-in (no declared type): non-raster is a miss.
+        assert!(avatar_response_headers(b"<svg/>", None).is_none());
     }
 
     #[test]
