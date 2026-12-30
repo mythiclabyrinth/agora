@@ -15,7 +15,7 @@ The bridge requires a working `agy` CLI. On Windows, `/stop` forcibly terminates
 
 ```powershell
 $env:PYTHONUTF8 = "1"
-py -3.12 -m pip install websockets
+py -3.12 -m pip install websockets tzdata
 $env:AGORA_URL = "wss://agora.example.com"
 $env:AGORA_PAIRING_TOKEN_FILE = "$env:USERPROFILE\agora-token.txt"
 $env:ANTIGRAVITY_ALLOWED_ROOTS = "$env:USERPROFILE\Projects"

@@ -33,12 +33,17 @@ class LauncherTests(unittest.TestCase):
                     self.assertEqual(bridge.checked_launcher("codex"), "codex")
                     warn.assert_not_called()
 
-    def test_warns_about_windows_batch_shim(self):
+    def test_native_executable_after_batch_shim_on_path(self):
+        paths = {"codex": "npm/codex.cmd", "codex.exe": "native/codex.exe"}
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge.shutil, "which", side_effect=paths.get):
+            self.assertEqual(bridge.checked_launcher("codex"), "codex")
+
+    def test_rejects_windows_batch_shim(self):
         for suffix in (".cmd", ".BAT"):
-            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
-                with patch.object(bridge.shutil, "which", return_value="codex" + suffix):
-                    self.assertEqual(bridge.checked_launcher("codex"), "codex")
-                warn.assert_called_once()
+            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"):
+                with patch.object(bridge.shutil, "which", side_effect={"codex": "codex" + suffix}.get):
+                    with self.assertRaisesRegex(SystemExit, "--codex-bin"):
+                        bridge.checked_launcher("codex")
 
 
 def setUpModule():
@@ -1553,7 +1558,7 @@ class UsageTests(unittest.TestCase):
         proc.stderr.read = AsyncMock(return_value=b"")
         with patch.object(bridge.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)) as spawn:
             asyncio.run(b.run_codex("c1", {"channel_id": "c1"}, binding, "prompt"))
-        self.assertEqual(spawn.await_args.kwargs["env"]["CODEX_HOME"], "/tmp/codex-personal")
+        self.assertEqual(spawn.await_args.kwargs["env"]["CODEX_HOME"], str(Path("/tmp/codex-personal")))
         b.refresh_usage.assert_not_awaited()
 
     def test_refresh_reads_rollouts_off_the_event_loop(self):
@@ -2659,7 +2664,7 @@ class ThreadForkTests(unittest.TestCase):
             self.assertTrue(all("--force" not in args.args and "-D" not in args.args
                                 for args in git.call_args_list))
             if calls == 4:
-                self.assertIn("Also moved a thread in this channel back to /tmp", message)
+                self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
@@ -2831,7 +2836,7 @@ class ThreadForkTests(unittest.TestCase):
                       "c2:42": {"worktree": dict(worktree), "cwd": "/tmp/shared"}}
         with patch.object(bridge, "_run_git", return_value=Mock(returncode=0)):
             self.assertIn("another channel", b._remove_worktree("c1", False))
-            self.assertIn("Also moved another channel back to /tmp",
+            self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
         self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
         self.assertNotIn("worktree", b.bindings["c2:42"])

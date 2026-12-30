@@ -17,7 +17,7 @@ The bridge requires a working `agent` CLI. Native Windows authentication and liv
 
 ```powershell
 $env:PYTHONUTF8 = "1"
-py -3.12 -m pip install websockets
+py -3.12 -m pip install websockets tzdata
 $env:AGORA_URL = "wss://agora.example.com"
 $env:AGORA_PAIRING_TOKEN_FILE = "$env:USERPROFILE\agora-token.txt"
 $env:CURSOR_ALLOWED_ROOTS = "$env:USERPROFILE\Projects"

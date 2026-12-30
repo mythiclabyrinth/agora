@@ -1462,12 +1462,14 @@ def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = 
 
 
 def checked_launcher(value: str) -> str:
-    """Keep PATH lookup per spawn; inspect Windows launchers only to warn about shims."""
+    """Keep PATH lookup per spawn; reject Windows batch shims that corrupt arguments."""
     if os.name != "nt":
+        return value
+    if not os.path.splitext(value)[1] and shutil.which(value + ".exe"):
         return value
     resolved = shutil.which(value) or value
     if os.path.splitext(resolved)[1].lower() in (".cmd", ".bat"):
-        log("Windows batch launchers can change CLI arguments; use --codex-bin with the native codex.exe")
+        raise SystemExit("Windows batch launchers cannot preserve CLI arguments. Install native codex.exe or pass --codex-bin with its full path.")
     return value
 
 

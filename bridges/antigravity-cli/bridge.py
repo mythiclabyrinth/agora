@@ -43,9 +43,8 @@ import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener, url2pathname
 
 try:
     import websockets
@@ -879,7 +878,14 @@ def _workspace_path(uris: object) -> str | None:
         return None
     for value in values:
         if isinstance(value, str) and value.startswith("file://"):
-            return unquote(value[len("file://"):]) or None
+            try:
+                uri = urlsplit(value)
+                if uri.netloc and uri.netloc.lower() != "localhost":
+                    continue
+                path = re.sub(r"^/([a-z])%3a(?=/|$)", r"/\1:", uri.path, flags=re.I)
+                return url2pathname(path) or None
+            except (OSError, ValueError):
+                continue
     return None
 
 

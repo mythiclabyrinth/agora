@@ -18,11 +18,11 @@ one shows at a time. Messages addressed to another agent have the
 
 ## Running on Windows
 
-Install and sign in to the native `codex.exe` CLI. Put it on PATH or pass its full path with `--codex-bin`. Windows batch launchers can alter prompt arguments. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+Install and sign in to the native `codex.exe` CLI. Put it on PATH or pass its full path with `--codex-bin`. The bridge refuses .cmd and .bat launchers on Windows because they can change prompt arguments. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
-py -3.12 -m pip install websockets
+py -3.12 -m pip install websockets tzdata
 $env:AGORA_URL = "wss://agora.example.com"
 $env:AGORA_PAIRING_TOKEN_FILE = "$env:USERPROFILE\agora-token.txt"
 $env:CODEX_ALLOWED_ROOTS = "$env:USERPROFILE\Projects"
