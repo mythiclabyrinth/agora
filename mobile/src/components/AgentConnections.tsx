@@ -426,13 +426,14 @@ export function AddAgentFlow({
         <View style={styles.grid}>
           {(["codex", "cursor", "claude", "antigravity", "grok"] as const).map(
             (k) => (
-            <Card
-              key={k}
-              definition={byKind[k]}
-              wide={wide}
-              onPress={() => select(k)}
-            />
-          ))}
+              <Card
+                key={k}
+                definition={byKind[k]}
+                wide={wide}
+                onPress={() => select(k)}
+              />
+            ),
+          )}
         </View>
       </View>
     );

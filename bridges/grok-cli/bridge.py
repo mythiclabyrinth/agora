@@ -124,7 +124,12 @@ def parse_accounts(raw: str) -> dict[str, Path]:
             )
         if name in accounts:
             raise ValueError(f"duplicate account name {name!r}")
-        accounts[name] = Path(path).expanduser().resolve()
+        home = Path(path).expanduser().resolve()
+        if home in accounts.values():
+            # One GROK_HOME is one login: fallback would "retry" on the same
+            # exhausted account, and state could not tell the names apart.
+            raise ValueError(f"account {name!r} uses the same path as another account ({home})")
+        accounts[name] = home
     return accounts or {DEFAULT_ACCOUNT: default_grok_home()}
 
 
@@ -157,16 +162,19 @@ def has_login(home: Path) -> bool:
     return isinstance(data, dict) and any(isinstance(v, dict) and v for v in data.values())
 
 
-def account_login_problem(home: Path) -> str | None:
+def account_login_problem(home: Path, api_key_ok: bool = True) -> str | None:
     """Why ``home`` cannot run grok, or None when it looks signed in.
 
     Deliberately cheap and local: grok needs an auth.json with a login entry,
     and checking costs one small read. A stored login wins over XAI_API_KEY
-    inside grok, so the key only counts for a home with no login.
+    inside grok, so the key only counts for a home with no login, and only
+    when ``api_key_ok`` (the single implicit account): with several accounts
+    one key would make every typo'd or signed-out home look healthy and run
+    them all as the same pay-per-token identity.
     """
     if home.is_dir() and has_login(home):
         return None
-    if os.environ.get("XAI_API_KEY"):
+    if api_key_ok and os.environ.get("XAI_API_KEY"):
         return None
     if not home.is_dir():
         return f"{home} does not exist"
@@ -1467,7 +1475,19 @@ def _denied_note(denied: list[str], permission_lines: list[str], mode: str) -> s
 # Binding fields one run attempt may change; restored when the attempt fails
 # so a retry on another account (or the next turn) starts from the same place.
 _ATTEMPT_FIELDS = ("session_id", "session_account", "roster_note", "roster_session",
-                   "_fork_context", "_fork_from", "_fork_account", "_fork_seeded")
+                   "_fork_context", "_fork_from", "_fork_account", "_fork_seeded",
+                   "_fork_reused_source")
+
+
+# The bridge's own GROK_* settings. grok 1.0.x reads none of these names, but
+# they are withheld from its children so a future grok reading one could not
+# override what the bridge chose per turn (GROK_HOME is set per account).
+BRIDGE_ONLY_ENV = frozenset({
+    "GROK_ACCOUNTS", "GROK_ALLOW_FORCE", "GROK_ALLOWED_ROOTS", "GROK_ARGS",
+    "GROK_AUTO_WORKTREE", "GROK_BIN", "GROK_EFFORT", "GROK_FALLBACK",
+    "GROK_IMPORT_COMPAT", "GROK_MODE", "GROK_MODEL", "GROK_TIMEOUT",
+    "GROK_TLDR", "GROK_TLDR_MIN_CHARS",
+})
 
 
 class TurnFailure(Exception):
@@ -1635,7 +1655,7 @@ class Bridge:
         if raw.get("_v") != 2 or not isinstance(raw.get("bindings"), dict):
             # A bare map of bindings (never written by this bridge, but cheap
             # to accept) belongs to the default home.
-            raw = {"_v": 2, "account": None, "bindings": raw,
+            raw = {"_v": 2, "account": DEFAULT_ACCOUNT, "bindings": raw,
                    "account_paths": {DEFAULT_ACCOUNT: str(default_grok_home())}}
         saved_paths = raw.get("account_paths") if isinstance(raw.get("account_paths"), dict) else {}
         homes = {name: Path(path).expanduser().resolve() for name, path in saved_paths.items()
@@ -1696,13 +1716,8 @@ class Bridge:
         payload = json.dumps({
             "_v": 2, "account": self.account,
             "account_paths": {name: str(path) for name, path in self.accounts.items()},
-            # A thread still waiting to fork is skipped, unless a command
-            # pinned it (/switch or /fallback --here): that choice must survive
-            # a restart, fork source included.
             "bindings": {key: value for key, value in self.bindings.items()
-                         if isinstance(value, dict) and ("_fork_context" not in value
-                                                         or "account" in value
-                                                         or "fallback" in value)},
+                         if isinstance(value, dict) and "_fork_context" not in value},
         }, indent=2)
         fd, temporary = tempfile.mkstemp(prefix=f".{state_file.name}.", dir=state_file.parent)
         try:
@@ -1748,13 +1763,6 @@ class Bridge:
         for field in ("model", "effort", "mode", "tldr", "worktree", "account", "fallback"):
             if field in parent:
                 binding[field] = parent[field]
-        if parent.get("session_id"):
-            # A thread set up by a command (e.g. /switch --here) before its
-            # first message must still fork or seed from the main chat, as
-            # _ensure_thread_fork would have arranged.
-            binding["_fork_from"] = parent["session_id"]
-            binding["_fork_account"] = self.session_account(parent)
-            binding["_fork_context"] = ""
         return binding
 
     def child_env(self, account: str | None = None) -> dict[str, str]:
@@ -1766,16 +1774,21 @@ class Bridge:
         """
         # AGORA_* are the bridge's own settings, including the pairing token;
         # grok and the shell commands it runs have no business seeing them.
-        # GROK_AUTH* would point every account's child at one shared login,
-        # overriding the per-account GROK_HOME; drop them when accounts differ.
+        # GROK_AUTH* (and a loginless home's XAI_API_KEY fallback) would run
+        # every account as one shared identity, overriding the per-account
+        # GROK_HOME; drop them when accounts differ.
         shared_auth = len(self.accounts) > 1
         env = {name: value for name, value in os.environ.items()
-               if not name.startswith("AGORA_")
-               and not (shared_auth and name.startswith("GROK_AUTH"))}
+               if not name.startswith("AGORA_") and name not in BRIDGE_ONLY_ENV
+               and not (shared_auth and (name.startswith("GROK_AUTH") or name == "XAI_API_KEY"))}
         env["GROK_HOME"] = str(self.accounts[account or self.account])
         if not self.import_compat:
             env.update(compat_env())
         return env
+
+    def _api_key_ok(self) -> bool:
+        """XAI_API_KEY stands in for a login only on the single implicit account."""
+        return list(self.accounts) == [DEFAULT_ACCOUNT]
 
     def _account_status(self, name: str, now: float | None = None) -> str:
         """usable | limited | unavailable, as the usage panel shows it."""
@@ -1785,7 +1798,7 @@ class Bridge:
             return "limited"
         if self.cooldowns.get(name, 0.0) > time.monotonic():
             return "unavailable"
-        if account_login_problem(self.accounts[name]):
+        if account_login_problem(self.accounts[name], self._api_key_ok()):
             return "unavailable"
         return "usable"
 
@@ -1919,7 +1932,7 @@ class Bridge:
             log(f"warning: {GROK_NOT_FOUND}")
             return
         for name, home in self.accounts.items():
-            if problem := account_login_problem(home):
+            if problem := account_login_problem(home, self._api_key_ok()):
                 log(f"warning: Grok account {name!r} ({home}): {problem}. Sign it in with "
                     f"`GROK_HOME={home} grok login --device-auth`.")
             else:
@@ -2396,6 +2409,9 @@ class Bridge:
         if not arg:
             return "Usage: /use <n from /sessions | session-id>"
         account = self.binding_account(self.switch_binding(key))
+        # This runs in a worker thread; a /switch on the loop may move the
+        # chat while the session folder is scanned.
+        bound_before = self.bindings.get(key)
         if arg.isdigit():
             listing = self.listings.get(key) or [
                 {**row, "account": account}
@@ -2406,6 +2422,8 @@ class Bridge:
             info = listing[idx]
             if info.get("account", account) != account:
                 return "This chat's account changed since that list. Run /sessions again."
+            if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", str(info.get("session_id") or "")):
+                return f"Session #{arg} has an unexpected id; pick it by id with /use <session-id>."
         else:
             if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", arg):
                 return "That does not look like a Grok session id."
@@ -2437,6 +2455,9 @@ class Bridge:
             note = (f"\nIts folder ({info['cwd']}) is missing or outside the allowed "
                     f"roots, so it continues in {current['cwd']}.")
             cwd = current["cwd"]
+        if (self.bindings.get(key) is not bound_before
+                or self.binding_account(self.switch_binding(key)) != account):
+            return "This chat's account or session changed while looking that up. Run /sessions again."
         self._set_binding(key, info["session_id"], cwd, account)
         title = info["title"][:120]
         return (
@@ -2715,6 +2736,10 @@ class Bridge:
         default = self.default_effort or "model default"
         if not arg:
             cur = normalize_effort(b.get("effort")) or default
+            if not levels:
+                return (f"Reasoning effort: {cur} (bridge default: {default})\n"
+                        f"{model or 'This model'} has no reasoning effort setting; "
+                        "/effort default clears a saved one.")
             return (f"Reasoning effort: {cur} (bridge default: {default})\n"
                     f"Usage: /effort <{choices}>")
         choice = arg.strip().lower()
@@ -2838,7 +2863,8 @@ class Bridge:
         return f"Stopping the current run{suffix}…"
 
     def _cmd_status(self, key: str) -> str:
-        b = self.bindings.get(key)
+        # A new thread inherits its channel's folder, model and account.
+        b = self.switch_binding(key)
         if not b:
             return "No session bound here. Run /sessions then /use <n>."
         sid = b["session_id"] if b.get("session_id") else "(new, not started)"
@@ -2886,7 +2912,7 @@ class Bridge:
         lines = []
         for name, home in self.accounts.items():
             active = name == self.account
-            problem = account_login_problem(home)
+            problem = account_login_problem(home, self._api_key_ok())
             status = problem or self._account_status(name, now)
             deadline, known = self.limits.get(name, (0.0, False))
             if not problem and deadline > now:
@@ -2996,6 +3022,10 @@ class Bridge:
             name = parts[0]
             if name != "--reset" and name not in self.accounts:
                 return f"Unknown account {name!r}.\n\n{self._format_accounts()}"
+            if key not in self.bindings and ":" in key:
+                # A thread's first message sets up its copy of the main chat;
+                # pinning before that would bypass it.
+                return "Send a message in this thread first, then use /switch --here."
             binding = self.switch_binding(key)
             if binding is None:
                 return "No session bound here — run /new <dir> or /use first."
@@ -3008,7 +3038,7 @@ class Bridge:
                     self._save_state()
                     return f"This chat now follows the bridge-wide account {target}. Its session was kept."
                 return f"Already on {target} in this chat."
-            if name != "--reset" and (problem := account_login_problem(self.accounts[name])):
+            if name != "--reset" and (problem := account_login_problem(self.accounts[name], self._api_key_ok())):
                 return f"Cannot switch to {name}: {problem}."
             self.bindings[key] = binding
             if name == "--reset":
@@ -3039,7 +3069,7 @@ class Bridge:
             return (f"{len(self.busy)} run(s) still in flight. Switching now would leave "
                     "them finishing on the old account — wait for them, or /stop them first.")
         home = self.accounts[name]
-        if problem := account_login_problem(home):
+        if problem := account_login_problem(home, self._api_key_ok()):
             return (f"Cannot switch to {name}: {problem}.\n"
                     f"Sign that account in once, by hand:\n\n    GROK_HOME={home} grok login --device-auth")
         previous = self.account
@@ -3111,7 +3141,9 @@ class Bridge:
         the main chat said; grok returns a new session id for the thread.
         """
         thread_id = frame.get("thread_id")
-        if not thread_id or key in self.bindings:
+        if not thread_id:
+            return True
+        if key in self.bindings:
             return True
         main_key = frame["channel_id"]
         if not (self.bindings.get(main_key) or {}).get("session_id"):
@@ -3341,7 +3373,15 @@ class Bridge:
                     if not body and not attachments:
                         body = "(empty response)"
                     if is_fork and not is_command:
-                        if not binding.get("session_id"):
+                        if binding.pop("_fork_reused_source", None) and not binding.get("session_id"):
+                            if self.bindings.get(key) is binding:
+                                self.bindings.pop(key, None)
+                                self._save_state()
+                                fork_failed = True
+                            body += ("\n\nThis Grok CLI didn't create a separate copy (`--fork-session` "
+                                     "unsupported?); the reply was added to the main session. Update "
+                                     "the Grok CLI.")
+                        elif not binding.get("session_id"):
                             if self.bindings.get(key) is binding:
                                 self.bindings.pop(key, None)
                                 self._save_state()
@@ -3869,6 +3909,9 @@ class Bridge:
                             f"channel), and the default model {e2} is not offered either. Set "
                             "GROK_MODEL to a current id from /models and restart the bridge.")
         finally:
+            # A /stop belongs to the whole turn: retries and fallback accounts
+            # check it before each attempt, so it is cleared only here.
+            self.stop_requested.discard(key)
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -3894,16 +3937,25 @@ class Bridge:
             # Nothing else to try (or nothing ready): run the account holding
             # the live conversation, else the preferred one, so the person
             # sees grok's own answer without losing the session.
-            return [owner if owner in order else order[0]], notices
-        if owner in usable:
-            # Stay in the live conversation while its account works, rather
-            # than bouncing back to the preferred account in a fresh session.
-            usable.remove(owner)
-            usable.insert(0, owner)
-        elif usable[0] != order[0]:
-            status = self._account_status(order[0], now)
-            notices.append(f"Account {order[0]} is {status}; using {usable[0]}.")
-        return usable, notices
+            chosen = [owner if owner in order else order[0]]
+        else:
+            chosen = usable
+            if owner in usable:
+                # Stay in the live conversation while its account works, rather
+                # than bouncing back to the preferred account in a fresh session.
+                usable.remove(owner)
+                usable.insert(0, owner)
+            elif usable[0] != order[0]:
+                status = self._account_status(order[0], now)
+                notices.append(f"Account {order[0]} is {status}; using {usable[0]}.")
+        if binding.get("session_id") and owner and chosen[0] != owner:
+            # Never drop the earlier conversation silently.
+            reason = self._account_status(owner, now) if owner in self.accounts else "no longer configured"
+            if owner in self.accounts and owner not in order:
+                reason = "outside this chat's account order"
+            notices.append(f"This chat's Grok session is on account {owner} ({reason}); this turn "
+                           f"starts a fresh session on {chosen[0]} without the earlier context.")
+        return chosen, notices
 
     @staticmethod
     def _describe_failure(account: str, failure: TurnFailure) -> str:
@@ -4010,7 +4062,9 @@ class Bridge:
             self._update_usage_panel()
             described = self._describe_failure(account, failure)
             following = candidates[index + 1] if index + 1 < len(candidates) else None
-            if following is None:
+            if following is None or failure.kind not in ("limit", "rate"):
+                # Only a confirmed usage or rate limit moves the turn to another
+                # account; sign-in problems and outages are reported as they are.
                 break
             if failure.tool_activity:
                 notices.append(f"{described}. Grok had already started changing things, so "
@@ -4069,6 +4123,13 @@ class Bridge:
             return
         if key in self.bindings and self.bindings.get(key) is not binding:
             return
+        if binding.get("_fork_from") and session_id == binding["_fork_from"]:
+            # grok named the main chat's own session on a fork turn (an init
+            # that reports the resumed id, or a --fork-session no-op). Never
+            # bind the thread to it: both keys would then drive one session.
+            binding["_fork_reused_source"] = True
+            return
+        binding.pop("_fork_reused_source", None)
         binding["session_id"] = session_id
         binding["session_account"] = account
         if binding.get("roster_session") != session_id:
@@ -4253,7 +4314,6 @@ class Bridge:
             return reply
         finally:
             was_stopped = key in self.stopped_processes
-            self.stop_requested.discard(key)
             self.stopped_processes.discard(key)
             if was_stopped:
                 raise RunStopped

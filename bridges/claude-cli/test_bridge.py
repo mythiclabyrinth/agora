@@ -53,6 +53,32 @@ class RosterPromptTests(unittest.TestCase):
             helpers.append(ast.dump(helper, include_attributes=False))
         self.assertEqual(helpers, [helpers[0]] * 5)
 
+    def test_grok_bridge_keeps_security_relevant_helpers_identical(self):
+        """grok-cli copies these from claude-cli; pin them so a fix to one
+        (outbound attachment roots, peer-command allowlist, sentinel parsing)
+        cannot silently miss the other. Docstrings may name the CLI."""
+        bridge_root = Path(__file__).parents[1]
+        names = ("_split_outbound_attachments", "_download_attachment", "_strip_history_asks",
+                 "_split_tldr", "_tldr_enabled", "_peer_prompt", "parse_peer_agents",
+                 "parse_peer_commands")
+
+        def bodies(bridge: str) -> dict[str, str]:
+            module = ast.parse((bridge_root / bridge / "bridge.py").read_text())
+            found = {}
+            for node in ast.walk(module):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+                    body = node.body
+                    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                            and isinstance(body[0].value.value, str)):
+                        node.body = body[1:]
+                    found.setdefault(node.name, ast.dump(node, include_attributes=False))
+            return found
+
+        claude, grok = bodies("claude-cli"), bodies("grok-cli")
+        self.assertEqual(sorted(claude), sorted(names))
+        for name in names:
+            self.assertEqual(claude[name], grok.get(name), name)
+
     def setUp(self):
         self.frame = {
             "context_note": "Channel: #main\nAgents in this channel: Claude (you, @claude-cli), Codex (@codex-m5).",

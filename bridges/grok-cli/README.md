@@ -22,7 +22,9 @@ pip install websockets
 other device, which suits a headless or remote machine. The bridge cannot
 sign in for you: it runs `grok` headless and reports that the account is not
 signed in until you have. A grok.com plan that includes Grok Build works; so
-does an `XAI_API_KEY` in the bridge's environment (billed per token by xAI).
+does an `XAI_API_KEY` in the bridge's environment (billed per token by xAI)
+on a single-account bridge; with several `GROK_ACCOUNTS` the key is ignored
+and each account needs its own login.
 
 ## Setup
 

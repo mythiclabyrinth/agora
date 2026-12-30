@@ -189,6 +189,20 @@ class AuthFileTests(unittest.TestCase):
             with patch.dict(os.environ, {"XAI_API_KEY": "x"}):
                 self.assertIsNone(bridge.account_login_problem(home / "nope"))
 
+    def test_api_key_only_stands_in_for_the_single_implicit_account(self):
+        """PR #285 review: one key must not mark every configured home healthy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            with patch.dict(os.environ, {"XAI_API_KEY": "x"}):
+                self.assertIsNone(bridge.account_login_problem(home / "nope"))
+                self.assertIn("does not exist", bridge.account_login_problem(home / "nope", api_key_ok=False))
+                self.assertIn("not signed in", bridge.account_login_problem(home, api_key_ok=False))
+
+    def test_duplicate_account_paths_are_rejected(self):
+        """PR #285 review: two names on one GROK_HOME are one login."""
+        with self.assertRaises(ValueError):
+            bridge.parse_accounts("a:/tmp/grok-same,b:/tmp/grok-same/")
+
     def test_corrupt_auth_file_is_not_signed_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "auth.json").write_text("{not json")
@@ -500,6 +514,13 @@ class StreamTests(BridgeCase):
         """Gate pass 6: GROK_AUTH* must not merge separate accounts."""
         with patch.dict(os.environ, {"GROK_AUTH_PATH": "/x/auth.json"}):
             self.assertNotIn("GROK_AUTH_PATH", self.make().child_env("work"))
+        with patch.dict(os.environ, {"XAI_API_KEY": "k"}):
+            self.assertNotIn("XAI_API_KEY", self.make().child_env("work"))
+            self.assertEqual(self.make(accounts="").child_env()["XAI_API_KEY"], "k")
+            # With several accounts the key does not make a signed-out home usable.
+            (self.personal / "auth.json").unlink()
+            self.assertEqual(self.make()._account_status("personal"), "unavailable")
+        with patch.dict(os.environ, {"GROK_AUTH_PATH": "/x/auth.json"}):
             self.assertIn("GROK_AUTH_PATH", self.make(accounts="").child_env())
 
     def test_missing_session_restarts_fresh_with_notice(self):
@@ -583,6 +604,17 @@ class FallbackTests(BridgeCase):
         with patch.dict(os.environ, {"XAI_API_KEY": "k"}):
             self.assertEqual(b._fallback_order(binding), ["work", "personal"])
 
+    def test_outage_does_not_fail_over_to_another_account(self):
+        """Round 2 gate: only limit/rate errors move a turn to another account."""
+        b = self.make(fallback=True)
+        binding = {"cwd": str(self.tmp)}
+        outage = result("", subtype="error_during_execution", stop=None, sid="",
+                        errors=["service_unavailable: temporarily overloaded"])
+        scripts = [event_lines(outage)] * (bridge.TEMPORARY_RETRIES + 1)
+        reply, calls = run_turns(b, scripts, binding)
+        self.assertTrue(reply.startswith("(agent error)"))
+        self.assertTrue(all(c["env"]["GROK_HOME"] == str(self.work) for c in calls))
+
     def test_known_reset_reaches_the_usage_panel(self):
         b = self.make(fallback=True)
         binding = {"cwd": str(self.tmp)}
@@ -648,20 +680,13 @@ class SwitchTests(BridgeCase):
         self.assertIn(f"GROK_HOME={self.personal} grok login --device-auth", reply)
         self.assertEqual(b.account, "work")
 
-    def test_switch_here_in_a_new_thread_still_forks(self):
-        """Gate pass 8: /switch --here before a thread's first message."""
+    def test_switch_here_waits_for_a_threads_first_message(self):
+        """Round 2 gate: pinning an unstarted thread would bypass its fork."""
         b = self.make()
         b.bindings["c1"] = {"cwd": "/tmp", "session_id": SID, "session_account": "personal"}
-        b._cmd_switch("personal --here", "c1:t1")
-        thread = b.bindings["c1:t1"]
-        self.assertEqual(thread["account"], "personal")
-        self.assertEqual(thread["_fork_from"], SID)
-        self.assertEqual(thread["_fork_account"], "personal")
-        self.assertIsNone(thread["session_id"])
-        # The pin (and fork source) survives a restart before the first message.
-        again = self.make()
-        self.assertEqual(again.bindings["c1:t1"]["account"], "personal")
-        self.assertEqual(again.bindings["c1:t1"]["_fork_from"], SID)
+        reply = b._cmd_switch("personal --here", "c1:t1")
+        self.assertIn("Send a message in this thread first", reply)
+        self.assertNotIn("c1:t1", b.bindings)
 
     def test_here_pins_and_reset_returns(self):
         b = self.make()
@@ -738,6 +763,51 @@ class ThreadForkTests(BridgeCase):
         for field in ("_fork_from", "_fork_account", "_fork_context"):
             self.assertNotIn(field, thread)
 
+    def test_fork_init_naming_the_source_is_not_adopted(self):
+        """PR #285 review: an init with the main session's id must not bind the thread to it."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": str(self.tmp), "session_id": SID, "session_account": "work"}
+        thread = {"cwd": str(self.tmp), "session_id": None, "_fork_context": "",
+                  "_fork_from": SID, "_fork_account": "work", "_fork_seeded": True}
+        b.bindings["c1:7"] = thread
+        reply, calls = run_turns(b, [event_lines(init(SID), result("forked", sid=SID2))], thread, key="c1:7")
+        self.assertEqual(thread["session_id"], SID2)
+        self.assertNotIn("_fork_reused_source", thread)
+        self.assertEqual(b.bindings["c1"]["session_id"], SID)
+
+    def test_fork_that_reuses_the_source_drops_the_thread(self):
+        """PR #285 review: a --fork-session no-op never shares the main session."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": str(self.tmp), "session_id": SID, "session_account": "work"}
+        thread = {"cwd": str(self.tmp), "session_id": None, "_fork_context": "",
+                  "_fork_from": SID, "_fork_account": "work", "_fork_seeded": True}
+        b.bindings["c1:7"] = thread
+        reply, calls = run_turns(b, [event_lines(init(SID), result("same", sid=SID))], thread, key="c1:7")
+        self.assertIsNone(thread["session_id"])
+        self.assertTrue(thread["_fork_reused_source"])
+
+        b2 = self.make()
+        b2.bindings["c1"] = {"cwd": str(self.tmp), "session_id": SID, "session_account": "work"}
+        frame = {"channel_id": "c1", "thread_id": 7, "message_id": "m1", "author": {"type": "user"}}
+
+        async def fake_run(key, frame, binding, text):
+            binding["_fork_reused_source"] = True
+            return "answer"
+
+        async def main():
+            with patch.object(b2, "run_agent", side_effect=fake_run):
+                await b2.forward_to_agent("c1:7", frame, "question")
+                for _ in range(50):
+                    if b2.post.called:
+                        break
+                    await asyncio.sleep(0.01)
+
+        asyncio.run(main())
+        posted = " ".join(str(c.args[1]) for c in b2.post.call_args_list)
+        self.assertIn("didn't create a separate copy", posted)
+        self.assertNotIn("c1:7", b2.bindings)
+        self.assertEqual(b2.bindings["c1"]["session_id"], SID)
+
     def test_thread_on_another_account_is_seeded_from_history(self):
         b = self.make()
         b.history_enabled = True
@@ -813,6 +883,40 @@ class CommandTests(BridgeCase):
         b.bindings["c2"] = {"cwd": str(self.tmp)}
         self.assertIn("not found for account work", b._cmd_use("c2", SID))
 
+    def test_numeric_use_rejects_an_unexpected_session_id(self):
+        """PR #285 review: ids from summary.json are validated on the /use <n> path too."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": str(self.tmp)}
+        b.listings["c1"] = [{"session_id": "../../etc --flag", "cwd": str(self.tmp), "account": "work"}]
+        self.assertIn("unexpected id", b._cmd_use("c1", "1"))
+        self.assertNotIn("session_id", {k for k, v in b.bindings["c1"].items() if v})
+
+    def test_status_in_a_new_thread_shows_inherited_settings(self):
+        """PR #285 review: /status uses the inherited binding like the account commands."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": str(self.tmp), "session_id": SID, "session_account": "work",
+                            "model": "grok-4.6"}
+        text = b._cmd_status("c1:7")
+        self.assertNotIn("No session bound", text)
+        self.assertIn("grok-4.6", text)
+
+    def test_effort_usage_for_a_model_without_levels(self):
+        """PR #285 review: no 'Usage: /effort <default>' for a model with no effort setting."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": "/tmp", "model": "grok-nolevels"}
+        with patch.object(bridge, "model_efforts", return_value=()):
+            text = b._cmd_effort("c1", "")
+        self.assertIn("has no reasoning effort setting", text)
+        self.assertNotIn("Usage: /effort <default>", text)
+
+    def test_bare_binding_map_keeps_sessions_on_the_default_account(self):
+        """PR #285 review: an upgraded bare map belongs to the default account."""
+        with patch.dict(os.environ, {"GROK_HOME": str(self.work)}):
+            (self.tmp / "state.json").write_text(json.dumps(
+                {"c1": {"cwd": str(self.tmp), "session_id": SID}}))
+            b = self.make(accounts="")
+        self.assertEqual(b.bindings["c1"]["session_id"], SID)
+
     def test_help_matches_dispatch(self):
         for command in ("/switch", "/fallback", "/models", "/effort", "/mode", "/stop"):
             self.assertIn(command, bridge.HELP)
@@ -881,6 +985,33 @@ class ReviewFixTests(BridgeCase):
         self.assertTrue(reply.startswith("(agent error)"))
         self.assertEqual(binding["model"], "grok-4.7-build-fast")
         self.assertIn("usage limit", b.fallback_notes.get("c1", ""))
+
+    def test_leaving_the_session_account_is_announced(self):
+        """Round 2 gate: a fresh session on another account is never silent."""
+        b = self.make(fallback=True)
+        binding = {"cwd": str(self.tmp), "session_id": SID, "session_account": "personal"}
+        b.limits["personal"] = (time.time() + 600, True)
+        accounts, notices = b._run_candidates(binding)
+        self.assertEqual(accounts, ["work"])
+        self.assertTrue(any("fresh session on work" in n for n in notices))
+        # Staying on the session's own account adds no such notice.
+        b.limits.clear()
+        self.assertFalse(any("fresh session" in n for n in b._run_candidates(binding)[1]))
+
+    def test_use_refuses_when_the_chat_moved_during_lookup(self):
+        """Round 2 gate: /use must not bind across a concurrent /switch."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": str(self.tmp), "session_id": None}
+        real = bridge.find_session
+
+        def moving_lookup(arg, home):
+            b.bindings["c1"] = {"cwd": str(self.tmp), "session_id": None, "account": "personal"}
+            return {"session_id": SID, "cwd": str(self.tmp)}
+        with patch.object(bridge, "find_session", moving_lookup):
+            reply = b._cmd_use("c1", SID)
+        self.assertIn("changed while looking that up", reply)
+        self.assertIsNone(b.bindings["c1"]["session_id"])
+        self.assertIs(bridge.find_session, real)
 
     def test_nothing_usable_runs_on_the_session_owner(self):
         """Gate pass 7: keep the live conversation when no account is ready."""
@@ -961,6 +1092,37 @@ class ReviewFixTests(BridgeCase):
         b.limits["personal"] = (time.time() + 600, True)
         self.assertEqual(b._run_candidates(binding)[0], ["work"])
 
+    def test_stop_during_a_failed_attempt_prevents_the_fallback_run(self):
+        """Round 2 gate: a /stop after a limit result must not move to another account."""
+        b = self.make(fallback=True)
+        b.busy.add("c1")
+        binding = {"cwd": str(self.tmp)}
+        limit = result("", subtype="error_during_execution", stop=None, sid="",
+                       errors=["usage_limit_reached: You hit your weekly limit."])
+        spawned = []
+
+        async def main():
+            proc = fake_proc(event_lines(limit))
+            proc.returncode = None
+
+            async def wait_with_late_stop():
+                b._cmd_stop("c1")
+                proc.returncode = 0
+                return 0
+            proc.wait = AsyncMock(side_effect=wait_with_late_stop)
+
+            async def fake_exec(*argv, **kwargs):
+                spawned.append(argv)
+                return proc
+            with patch.object(bridge.asyncio, "create_subprocess_exec", fake_exec), \
+                    patch.object(bridge.asyncio, "sleep", AsyncMock()):
+                with self.assertRaises(bridge.RunStopped):
+                    await b.run_agent("c1", {"channel_id": "c1"}, binding, "hi")
+
+        asyncio.run(main())
+        self.assertEqual(len(spawned), 1)
+        self.assertNotIn("c1", b.stop_requested)
+
     def test_stop_after_result_keeps_the_finished_reply(self):
         """Gate pass 3: /stop in the post-result grace window."""
         b = self.make()
@@ -1007,6 +1169,11 @@ class ReviewFixTests(BridgeCase):
                                      "AGORA_URL": "wss://x", "PATH": os.environ.get("PATH", "")}):
             env = b.child_env()
         self.assertFalse([k for k in env if k.startswith("AGORA_")])
+        with patch.dict(os.environ, {"GROK_EFFORT": "xhigh", "GROK_MODEL": "m", "GROK_SANDBOX": "x"}):
+            env = b.child_env()
+        self.assertNotIn("GROK_EFFORT", env)
+        self.assertNotIn("GROK_MODEL", env)
+        self.assertIn("GROK_SANDBOX", env)  # grok's own settings still pass
         self.assertIn("PATH", env)
 
 

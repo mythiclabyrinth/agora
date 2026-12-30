@@ -32,8 +32,11 @@ Grok as access to that host within the configured restrictions.
   machine. The bridge reads only the `email` field (shown by `/switch`), never
   the tokens, and never copies, moves or deletes the file. Usage reports send
   only an account name, its status and a reset time grok stated.
-- `XAI_API_KEY`, when set, is passed to grok like the rest of the environment;
-  the bridge never logs or sends it.
+- `XAI_API_KEY`, when set on a single-account bridge, is passed to grok like
+  the rest of the environment; with several `GROK_ACCOUNTS` it is withheld from
+  grok (as are `GROK_AUTH*` overrides) so each account keeps its own login. The
+  bridge never logs or sends it. `AGORA_*` settings, including the pairing
+  token, are never passed to grok or the commands it runs.
 - Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file,
   use `wss://` remotely, and rotate a token that may have leaked.
 - Attachments and prior channel messages are untrusted model input and may
