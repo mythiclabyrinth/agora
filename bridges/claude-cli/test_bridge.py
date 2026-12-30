@@ -22,6 +22,30 @@ SPEC.loader.exec_module(bridge)
 _TMP = None
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_windows_native_or_missing_launcher_needs_no_warning(self):
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+            for found in (None, "CLI Tools/claude.exe"):
+                with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
+                    self.assertEqual(bridge.checked_launcher("claude"), "claude")
+                    warn.assert_not_called()
+
+    def test_warns_about_windows_batch_shim(self):
+        for suffix in (".cmd", ".BAT"):
+            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+                with patch.object(bridge.shutil, "which", return_value="claude" + suffix):
+                    self.assertEqual(bridge.checked_launcher("claude"), "claude")
+                warn.assert_called_once()
+
+
 def setUpModule():
     environment = patch.dict(bridge.os.environ)
     environment.start()
@@ -386,10 +410,12 @@ class SessionApprovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             b = ClaudeAccountTests()._bridge(tmp)
             asyncio.run(self.ask(b, b.bindings["c1"]))
-            self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
-            b.state_file.chmod(0o644)
+            if bridge.os.name == "posix":
+                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+                b.state_file.chmod(0o644)
             b._save_state()
-            self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
             restarted = ClaudeAccountTests()._bridge(tmp)
             restarted.bindings = restarted._load_state()
             asyncio.run(self.ask(restarted, restarted.bindings["c1"]))
@@ -490,7 +516,8 @@ class SessionApprovalTests(unittest.TestCase):
                 with failure, self.assertRaises(OSError):
                     b._save_state()
                 self.assertEqual(b.state_file.read_bytes(), before)
-                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+                if bridge.os.name == "posix":
+                    self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(list(Path(tmp).iterdir()), [b.state_file])
 
     def test_save_failure_still_answers_the_current_request(self):
@@ -570,23 +597,24 @@ class SessionApprovalTests(unittest.TestCase):
         self.assertEqual(b._session_tools(bound), [])
 
     def test_new_use_and_worktree_rebinding_clear_approval(self):
+        folder = tempfile.mkdtemp(dir=_TMP)
         b = make_bridge()
-        b.allowed_roots = [Path("/tmp").resolve()]
+        b.allowed_roots = [Path(folder).resolve()]
         b.auto_worktree = False
         b.listings = {}
         b.sessions_limit = 10
         for command in ("new", "use", "worktree"):
             with self.subTest(command=command):
-                bound = b.bindings["c1"] = {"session_id": "s", "cwd": "/tmp"}
+                bound = b.bindings["c1"] = {"session_id": "s", "cwd": folder}
                 self.grant(bound)
                 if command == "new":
-                    b._cmd_new("c1", "/tmp")
+                    b._cmd_new("c1", folder)
                 elif command == "use":
-                    with patch.object(bridge, "find_session", return_value={"session_id": "s", "cwd": "/tmp", "last_prompt": "hi"}):
+                    with patch.object(bridge, "find_session", return_value={"session_id": "s", "cwd": folder, "last_prompt": "hi"}):
                         b._cmd_use("c1", "s")
                 else:
                     # Worktree creation/removal both reset via this entry point.
-                    b._set_binding("c1", None, "/tmp")
+                    b._set_binding("c1", None, folder)
                 self.assertEqual(b._session_tools(b.bindings["c1"]), [])
 
     def test_account_switches_keep_grants_but_missing_account_clears_them(self):
@@ -651,7 +679,8 @@ class SessionApprovalTests(unittest.TestCase):
             b._save_state()
             self.assertTrue(b.state_file.is_symlink())
             self.assertEqual(json.loads(target.read_text())["bindings"], b.bindings)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_permission_mode_lowering_clears_grants_including_reset(self):
@@ -7748,7 +7777,17 @@ class LimitDeferTests(unittest.TestCase):
                         repr({"type": "result", "result": bridge.SCHEDULE_SENTINEL + ' {"op":"get","id":"s1"}'}) +
                         '), flush=True)\n sys.exit()\n')
                 stub.write_text(source)
-                stub.chmod(0o700)
+                if os.name == "nt":
+                    # Windows needs an executable entry point for the Python fixture.
+                    from distlib.scripts import ScriptMaker
+                    script = root / "claude-stub.py"
+                    script.write_text("#!python\n" + source)
+                    maker = ScriptMaker(tmp, tmp)
+                    maker.force = True
+                    maker.executable = sys.executable
+                    stub = Path(maker.make(script.name)[0])
+                else:
+                    stub.chmod(0o700)
                 state = root / "state.json"
                 state.write_text(json.dumps({"c-e2e": {"session_id": None, "cwd": tmp}}))
                 done = asyncio.get_running_loop().create_future()
@@ -7782,7 +7821,8 @@ class LimitDeferTests(unittest.TestCase):
                             "--agent-id", "claude-cli", "--state-file", str(state),
                             "--env-file", str(root / "absent.env"), "--allowed-roots", tmp,
                             "--claude-bin", str(stub), *(["--limit-defer"] if mode != "off" else []), "--timeout", "10",
-                            env={"PATH": os.environ["PATH"], "HOME": tmp},
+                            env={**{k: os.environ[k] for k in ("PATH", "SystemRoot", "TEMP", "TMP") if k in os.environ},
+                                 "HOME": tmp, "USERPROFILE": tmp},
                             stdout=log_file, stderr=log_file)
                         try:
                             text = await asyncio.wait_for(done, 15)

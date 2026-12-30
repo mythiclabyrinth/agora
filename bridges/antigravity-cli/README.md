@@ -9,6 +9,19 @@ Continue local Antigravity CLI (`agy`) conversations from Agora, switch models
 and reasoning effort per channel, and run Antigravity against repositories on
 the machine where this bridge is running.
 
+## Running on Windows
+
+The bridge requires a working `agy` CLI. On Windows, `/stop` forcibly terminates `agy`, so it may not save the interrupted turn. Native Windows authentication and live runs with this vendor CLI are unverified. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+py -3.12 -m pip install websockets
+$env:AGORA_URL = "wss://agora.example.com"
+$env:AGORA_PAIRING_TOKEN_FILE = "$env:USERPROFILE\agora-token.txt"
+$env:ANTIGRAVITY_ALLOWED_ROOTS = "$env:USERPROFILE\Projects"
+py -3.12 bridges/antigravity-cli/bridge.py
+```
+
 ## Prerequisites
 
 ```bash

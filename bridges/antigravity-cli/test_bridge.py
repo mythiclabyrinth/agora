@@ -19,6 +19,14 @@ assert SPEC.loader
 SPEC.loader.exec_module(bridge)
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
 class RosterPromptTests(unittest.TestCase):
     def setUp(self):
         self.frame = {
@@ -229,12 +237,20 @@ class AttachmentFetchTests(unittest.TestCase):
 class AgyBinaryTests(unittest.TestCase):
     def test_explicit_executable_path_is_resolved(self):
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "agy"
+            executable = Path(directory) / ("agy.exe" if bridge.os.name == "nt" else "agy")
             executable.write_text("#!/bin/sh\n")
             executable.chmod(0o700)
             self.assertEqual(
                 bridge.resolve_agent_bin(str(executable)), str(executable.resolve())
             )
+
+    def test_extensionless_path_uses_executable_found_by_which(self):
+        with tempfile.TemporaryDirectory() as directory:
+            requested = Path(directory) / "agy"
+            executable = requested.with_suffix(".EXE")
+            with patch.object(bridge.shutil, "which", return_value=str(executable)) as which:
+                self.assertEqual(bridge.resolve_agent_bin(str(requested)), str(executable.resolve()))
+                which.assert_called_once_with(str(requested))
 
     def test_missing_explicit_path_returns_none(self):
         self.assertIsNone(bridge.resolve_agent_bin("/definitely/missing/agy"))

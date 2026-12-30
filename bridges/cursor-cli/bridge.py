@@ -778,9 +778,9 @@ def _reject_insecure_ws(url: str) -> None:
 
 
 def parse_allowed_roots(raw: str) -> list[Path]:
-    """Parse a colon-separated CURSOR_ALLOWED_ROOTS into resolved directories."""
+    """Parse a platform-separated CURSOR_ALLOWED_ROOTS into resolved directories."""
     roots: list[Path] = []
-    for part in (raw or "").split(":"):
+    for part in (raw or "").split(os.pathsep):
         part = part.strip()
         if not part:
             continue
@@ -810,9 +810,9 @@ def resolve_agent_bin(configured: str) -> str | None:
     virtual-environment launches commonly omit. An explicit path always wins.
     """
     value = (configured or "agent").strip()
-    if "/" in value:
-        path = Path(value).expanduser()
-        return str(path.resolve()) if path.is_file() and os.access(path, os.X_OK) else None
+    if os.path.dirname(value):
+        found = shutil.which(os.path.expanduser(value))
+        return str(Path(found).resolve()) if found else None
     found = shutil.which(value)
     if found:
         return found
@@ -1706,7 +1706,7 @@ class Bridge:
         if not self.allowed_roots:
             return (
                 "/new is disabled: no allowed roots configured. Set "
-                "CURSOR_ALLOWED_ROOTS (colon-separated dirs) or --allowed-roots "
+                "CURSOR_ALLOWED_ROOTS (use ; on Windows, : on Unix) or --allowed-roots "
                 "on the bridge, then restart it."
             )
         try:
@@ -3104,9 +3104,9 @@ def main() -> None:
                     help="pairing token. DISCOURAGED on the CLI (visible in ps/proc); "
                          "prefer AGORA_PAIRING_TOKEN or --token-file")
     ap.add_argument("--token-file", default=os.environ.get("AGORA_PAIRING_TOKEN_FILE"),
-                    help="read the pairing token from this file (chmod 600 it)")
+                    help="read the pairing token from this file (Unix: chmod 600; Windows: restrict NTFS permissions to your account)")
     ap.add_argument("--allowed-roots", default=os.environ.get("CURSOR_ALLOWED_ROOTS", ""),
-                    help="colon-separated dirs /new sessions may start under; "
+                    help="dirs (use ; on Windows, : on Unix) that /new sessions may start under; "
                          "/new is disabled when empty")
     ap.add_argument("--max-file-mb", type=int,
                     default=parse_positive_int(os.environ.get("AGORA_MAX_FILE_MB"), 10),

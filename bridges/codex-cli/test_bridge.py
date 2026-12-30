@@ -17,6 +17,30 @@ assert SPEC.loader
 SPEC.loader.exec_module(bridge)
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_windows_native_or_missing_launcher_needs_no_warning(self):
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+            for found in (None, "CLI Tools/codex.exe"):
+                with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
+                    self.assertEqual(bridge.checked_launcher("codex"), "codex")
+                    warn.assert_not_called()
+
+    def test_warns_about_windows_batch_shim(self):
+        for suffix in (".cmd", ".BAT"):
+            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+                with patch.object(bridge.shutil, "which", return_value="codex" + suffix):
+                    self.assertEqual(bridge.checked_launcher("codex"), "codex")
+                warn.assert_called_once()
+
+
 def setUpModule():
     environment = patch.dict(bridge.os.environ)
     environment.start()
@@ -4207,7 +4231,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
             instance._save_state()
             original = instance.state_file.read_text()
-            self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
             instance.bindings["c1"] = {"session_id": "new"}
             with patch.object(bridge.os, "replace", side_effect=OSError("disk full")):
                 with self.assertRaisesRegex(OSError, "disk full"):
