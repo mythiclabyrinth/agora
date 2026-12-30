@@ -245,6 +245,7 @@ test.each([
   ["Cursor CLI", "Cursor", "cursor"],
   ["Claude Code", "Claude", "claude"],
   ["Antigravity CLI", "Antigravity", "antigravity"],
+  ["Grok CLI", "Grok", "grok"],
 ] as const)(
   "coding picker creates typed %s access",
   async (title, placeholder, kind) => {
@@ -278,6 +279,25 @@ test("Antigravity success opens its coding-agent guide", async () => {
   await act(async () => pressText(tree.root, "Open setup guide"));
   expect(open).toHaveBeenCalledWith(
     "https://agora.example/docs/coding-agents/antigravity.html",
+  );
+  open.mockRestore();
+  act(() => tree.unmount());
+});
+
+test("Grok success opens its coding-agent guide", async () => {
+  const open = jest.spyOn(WebBrowser, "openBrowserAsync").mockResolvedValue({
+    type: WebBrowser.WebBrowserResultType.OPENED,
+  });
+  const tree = renderFlow(
+    new RecordingApi(),
+    React.createElement(AddAgentFlow, {
+      initialKind: "grok",
+      initialIssued: "grok-token",
+    }),
+  );
+  await act(async () => pressText(tree.root, "Open setup guide"));
+  expect(open).toHaveBeenCalledWith(
+    "https://agora.example/docs/coding-agents/grok.html",
   );
   open.mockRestore();
   act(() => tree.unmount());

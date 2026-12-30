@@ -6651,7 +6651,7 @@ async fn create_pairing(
         .filter(|kind| {
             matches!(
                 *kind,
-                "claw" | "hermes" | "codex" | "cursor" | "claude" | "antigravity"
+                "claw" | "hermes" | "codex" | "cursor" | "claude" | "antigravity" | "grok"
             )
         })
         .map(str::to_string);
@@ -10075,7 +10075,7 @@ mod tests {
             .create_user("boss", "Boss", None, "admin")
             .unwrap();
         let headers = session_headers(&state, "boss");
-        let kinds = ["codex", "cursor", "claude", "antigravity"];
+        let kinds = ["codex", "cursor", "claude", "antigravity", "grok"];
         for kind in kinds {
             let _ = create_pairing(
                 State(state.clone()),

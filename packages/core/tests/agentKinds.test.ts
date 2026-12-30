@@ -3,7 +3,7 @@ import { agentWsUrl } from "../src/api/client";
 import { inferPairingKind } from "../src/lib/agentKinds";
 
 describe("inferPairingKind", () => {
-  it.each(["codex", "cursor", "claude", "antigravity", "claw", "hermes"] as const)(
+  it.each(["codex", "cursor", "claude", "antigravity", "grok", "claw", "hermes"] as const)(
     "prefers explicit %s metadata",
     (kind) => {
       expect(inferPairingKind({ name: "anything", kind })).toBe(kind);
@@ -25,6 +25,9 @@ describe("inferPairingKind", () => {
     ["Antigravity_laptop", "antigravity"],
     ["agy", "antigravity"],
     ["agy-work", "antigravity"],
+    ["grok", "grok"],
+    ["grok-cli", "grok"],
+    ["Grok_laptop", "grok"],
     ["OpenClaw_server", "claw"],
     ["hermes", "hermes"],
   ] as const)("infers legacy name %s", (name, expected) => {
@@ -34,6 +37,8 @@ describe("inferPairingKind", () => {
   it("does not infer from incidental substrings", () => {
     expect(inferPairingKind({ name: "my-codex" })).toBeNull();
     expect(inferPairingKind({ name: "agyle" })).toBeNull();
+    expect(inferPairingKind({ name: "groking" })).toBeNull();
+    expect(inferPairingKind({ name: "groq" })).toBeNull();
     expect(inferPairingKind({ name: "custom integration" })).toBeNull();
   });
 });

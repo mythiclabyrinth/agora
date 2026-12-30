@@ -1941,8 +1941,10 @@ button.ago-sched-thread:hover { color: var(--a1); }
 }
 .conn-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .conn-cards.top-level { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; }
-/* Four coding agents read better as a 2x2 grid than a 3+1 wrap. */
+/* Coding agents read better two per row than in a cramped 3-column wrap. */
 .conn-cards.coding { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* An odd card count leaves the last coding agent alone; let it span the row. */
+.conn-cards.coding > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 .conn-card {
   text-align: left;
   background: rgba(var(--shade-rgb),.22); border: 1px solid var(--border-strong); border-radius: 12px;

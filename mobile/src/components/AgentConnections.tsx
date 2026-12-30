@@ -93,6 +93,15 @@ const definitions: Definition[] = [
     image: require("../../assets/agents/antigravity.png"),
   },
   {
+    kind: "grok",
+    title: "Grok CLI",
+    shortTitle: "Grok",
+    description: "Run xAI's Grok Build CLI against projects on your computer.",
+    defaultLabel: "Grok",
+    local: true,
+    image: require("../../assets/agents/grok.png"),
+  },
+  {
     kind: "hermes",
     title: "Hermes",
     shortTitle: "Hermes",
@@ -350,6 +359,7 @@ export function AddAgentFlow({
                 byKind.cursor,
                 byKind.claude,
                 byKind.antigravity,
+                byKind.grok,
               ].map((d) => (
                 <AgentMark key={d.kind} definition={d} size={42} />
               ))}
@@ -360,7 +370,8 @@ export function AddAgentFlow({
               <ChevronRight size={18} color={colors.dim} />
             </View>
             <Text style={styles.cardDescription}>
-              Connect Codex CLI, Cursor CLI, Claude Code, or Antigravity CLI.
+              Connect Codex CLI, Cursor CLI, Claude Code, Antigravity CLI, or
+              Grok CLI.
             </Text>
           </Pressable>
           <Card
@@ -413,7 +424,8 @@ export function AddAgentFlow({
           </Text>
         </View>
         <View style={styles.grid}>
-          {(["codex", "cursor", "claude", "antigravity"] as const).map((k) => (
+          {(["codex", "cursor", "claude", "antigravity", "grok"] as const).map(
+            (k) => (
             <Card
               key={k}
               definition={byKind[k]}

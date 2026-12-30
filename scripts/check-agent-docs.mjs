@@ -8,6 +8,7 @@ const agents = {
   "cursor-cli": "cursor",
   "claude-cli": "claude",
   "antigravity-cli": "antigravity",
+  "grok-cli": "grok",
 };
 const sharedVariables = sharedEnv.map(([name]) => name);
 // These checks intentionally mirror the connectors' current configuration

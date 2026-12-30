@@ -16,6 +16,7 @@ import antigravityLogo from "../assets/agents/antigravity.png";
 import claudeLogo from "../assets/agents/claude.png";
 import codexLogo from "../assets/agents/codex.png";
 import cursorLogo from "../assets/agents/cursor.png";
+import grokLogo from "../assets/agents/grok.png";
 import hermesLogo from "../assets/agents/hermes.png";
 import openClawLogo from "../assets/agents/openclaw.png";
 import pantheoLogo from "../assets/agents/pantheo.png";
@@ -99,6 +100,11 @@ const ADD_DEFINITIONS: AddDefinition[] = [
     kind: "antigravity", logo: antigravityLogo, title: "Antigravity CLI", shortTitle: "Antigravity",
     desc: "Run Google Antigravity CLI against projects on your computer.",
     defaultLabel: "Antigravity", local: true,
+  },
+  {
+    kind: "grok", logo: grokLogo, title: "Grok CLI", shortTitle: "Grok",
+    desc: "Run xAI's Grok Build CLI against projects on your computer.",
+    defaultLabel: "Grok", local: true,
   },
   {
     kind: "hermes", logo: hermesLogo, title: "Hermes", shortTitle: "Hermes",
@@ -382,12 +388,12 @@ export function ConnectionsPane() {
             <div className="conn-card-top">
               <span className="conn-logo-stack" aria-hidden>
                 <img src={codexLogo} alt="" /><img src={cursorLogo} alt="" /><img src={claudeLogo} alt="" />
-                <img src={antigravityLogo} alt="" />
+                <img src={antigravityLogo} alt="" /><img src={grokLogo} alt="" />
               </span>
               <span className="conn-local-badge">Runs on your computer</span>
             </div>
             <div className="conn-card-title">Coding agents <Icon name="chevron-right" /></div>
-            <div className="conn-card-desc">Connect Codex CLI, Cursor CLI, Claude Code, or Antigravity CLI.</div>
+            <div className="conn-card-desc">Connect Codex CLI, Cursor CLI, Claude Code, Antigravity CLI, or Grok CLI.</div>
           </button>
         </article>
         <AgentCard definition={DEFINITION_BY_KIND.hermes} onSelect={() => goAdd("hermes")} />
@@ -405,7 +411,7 @@ export function ConnectionsPane() {
         <p>Continue local coding sessions and repository work from Agora.</p>
       </div>
       <div className="conn-cards coding">
-        {(["codex", "cursor", "claude", "antigravity"] as const).map(kind => (
+        {(["codex", "cursor", "claude", "antigravity", "grok"] as const).map(kind => (
           <AgentCard key={kind} definition={DEFINITION_BY_KIND[kind]} onSelect={() => goAdd(kind)} />
         ))}
       </div>

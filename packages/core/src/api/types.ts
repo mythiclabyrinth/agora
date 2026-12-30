@@ -900,6 +900,7 @@ export const PAIRING_KINDS = [
   "cursor",
   "claude",
   "antigravity",
+  "grok",
 ] as const;
 export type PairingKind = typeof PAIRING_KINDS[number];
 

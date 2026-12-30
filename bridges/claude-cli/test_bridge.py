@@ -46,12 +46,12 @@ class RosterPromptTests(unittest.TestCase):
     def test_standalone_bridge_helpers_stay_identical(self):
         bridge_root = Path(__file__).parents[1]
         helpers = []
-        for name in ("claude-cli", "codex-cli", "cursor-cli", "antigravity-cli"):
+        for name in ("claude-cli", "codex-cli", "cursor-cli", "antigravity-cli", "grok-cli"):
             module = ast.parse((bridge_root / name / "bridge.py").read_text())
             helper = next(node for node in module.body
                           if isinstance(node, ast.FunctionDef) and node.name == "roster_prompt")
             helpers.append(ast.dump(helper, include_attributes=False))
-        self.assertEqual(helpers, [helpers[0]] * 4)
+        self.assertEqual(helpers, [helpers[0]] * 5)
 
     def setUp(self):
         self.frame = {
@@ -6016,7 +6016,7 @@ class ScheduleAskTests(unittest.TestCase):
     def test_schedule_helpers_stay_identical_across_bridges(self):
         bridge_root = Path(__file__).parents[1]
         dumps = []
-        for name in ("claude-cli", "codex-cli", "cursor-cli", "antigravity-cli"):
+        for name in ("claude-cli", "codex-cli", "cursor-cli", "antigravity-cli", "grok-cli"):
             module = ast.parse((bridge_root / name / "bridge.py").read_text())
             nodes = []
             for node in module.body:
@@ -6028,7 +6028,7 @@ class ScheduleAskTests(unittest.TestCase):
                     nodes.append(node)
             self.assertEqual(len(nodes), len(SCHEDULE_HELPERS) + len(SCHEDULE_CONSTANTS), name)
             dumps.append([ast.dump(n, include_attributes=False) for n in nodes])
-        self.assertEqual(dumps, [dumps[0]] * 4)
+        self.assertEqual(dumps, [dumps[0]] * 5)
 
     def test_sentinel_line_is_served_even_with_prose_and_unknown_fields_drop(self):
         parse = bridge.parse_schedule_ask
