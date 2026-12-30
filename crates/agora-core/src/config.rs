@@ -22,7 +22,7 @@ pub struct Connection {
     pub enabled: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct PairingToken {
     /// Stable non-secret identity used to associate remembered agents with
     /// this credential. The bearer token remains authentication-only.
@@ -35,6 +35,57 @@ pub struct PairingToken {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     pub created_at: f64,
+    /// Replacement key while a rotation is in flight. It authenticates like
+    /// `token` so a bridge that saved it can reconnect before the commit.
+    /// Persisted here only: API responses use an explicit struct without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Rotation>,
+}
+
+impl PairingToken {
+    /// Either key authenticates; both comparisons always run so timing does
+    /// not reveal which (if any) matched.
+    pub fn accepts(&self, token: &str) -> bool {
+        let current = constant_time_eq(&self.token, token);
+        let next = self
+            .next_token
+            .as_deref()
+            .map(|next| constant_time_eq(next, token))
+            .unwrap_or(false);
+        current | next
+    }
+
+    /// A rotation whose new key may still be in the bridge's hands.
+    pub fn rotation_pending(&self) -> bool {
+        self.rotation
+            .as_ref()
+            .is_some_and(|r| matches!(r.state, RotationState::Sent | RotationState::Saved))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RotationState {
+    /// Key pushed to the bridge, no reply yet.
+    Sent,
+    /// Bridge wrote and read back the key; the outcome is settled only by
+    /// its reconnect on the new key.
+    Saved,
+    /// Bridge confirmed it did not write the key; `next_token` is dropped.
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Rotation {
+    pub id: String,
+    pub agent_id: String,
+    pub state: RotationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub started_at: f64,
+    pub updated_at: f64,
 }
 
 fn default_true() -> bool {
@@ -1108,6 +1159,11 @@ impl Config {
             if pairing.id.is_empty() {
                 pairing.id = new_token();
             }
+            // A next key only lives alongside a pending rotation; anything
+            // else is a leftover that must not keep authenticating.
+            if !pairing.rotation_pending() {
+                pairing.next_token = None;
+            }
         }
         let cfg = Self {
             path,
@@ -1158,19 +1214,31 @@ impl Config {
         self.save();
     }
 
+    /// Run `f` with the config locked; `persist` writes the current state to
+    /// disk while the lock is still held and reports whether it landed. Used
+    /// where a side effect (sending a new key to a bridge) must happen only
+    /// after the state behind it is durable, and must not interleave with
+    /// another mutation of the same record.
+    pub fn transact<R>(&self, f: impl FnOnce(&mut ConfigData, &dyn Fn(&ConfigData) -> bool) -> R) -> R {
+        let mut data = self.data.lock().unwrap();
+        f(&mut data, &|d| self.write(d))
+    }
+
+    /// Matches the current key or an in-flight rotation's next key.
     pub fn valid_pairing_token(&self, token: &str) -> Option<String> {
         let data = self.data.lock().unwrap();
         data.pairing_tokens
             .iter()
-            .find(|t| constant_time_eq(&t.token, token))
+            .find(|t| t.accepts(token))
             .map(|t| t.name.clone())
     }
 
+    /// Matches the current key or an in-flight rotation's next key.
     pub fn valid_pairing_id(&self, token: &str) -> Option<String> {
         let data = self.data.lock().unwrap();
         data.pairing_tokens
             .iter()
-            .find(|t| constant_time_eq(&t.token, token))
+            .find(|t| t.accepts(token))
             .map(|t| t.id.clone())
     }
 
@@ -1493,21 +1561,62 @@ impl Config {
     /// `admin_key` / `session_secret` (total lockout).
     fn save(&self) {
         let data = self.data.lock().unwrap();
-        let Ok(text) = serde_json::to_string_pretty(&*data) else {
-            return;
+        self.write(&data);
+    }
+
+    /// Callers hold the data lock, which also serializes writers on the
+    /// shared temp path.
+    fn write(&self, data: &ConfigData) -> bool {
+        let Ok(text) = serde_json::to_string_pretty(data) else {
+            return false;
         };
         let tmp = self.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text.as_bytes()).is_err() {
-            return;
-        }
+        // fsync before the rename (and the directory after it): a pending
+        // key rotation must be on disk before its key goes to the bridge,
+        // or a crash could lose the only key the bridge still holds.
+        // Created owner-only (unix) so the secrets are never readable by
+        // others, not even before a chmod.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let written = options.open(&tmp).and_then(|mut file| {
+            use std::io::Write;
+            #[cfg(unix)]
+            {
+                // A leftover temp file keeps its old mode; tighten it. Best
+                // effort, as before: some mounts (vfat) refuse chmod, and
+                // failing the save there would lose every config change.
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
+            file.write_all(text.as_bytes())?;
+            // Durable where the filesystem supports it; never a reason to
+            // drop the save itself.
+            if let Err(error) = file.sync_all() {
+                tracing::warn!(%error, "config.json fsync failed; saved without it");
+            }
+            Ok(())
+        });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
         }
         if std::fs::rename(&tmp, &self.path).is_err() {
             let _ = std::fs::remove_file(&tmp);
+            return false;
         }
+        #[cfg(unix)]
+        if let Some(dir) = self.path.parent() {
+            let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
+            if let Ok(handle) = std::fs::File::open(dir) {
+                let _ = handle.sync_all();
+            }
+        }
+        true
     }
 }
 

@@ -57,6 +57,8 @@ import type {
   Message,
   MessageTemplate,
   PairingToken,
+  PairingRotation,
+  PairingRotateMode,
   PinnedMessage,
   Schedule,
   ScheduleChange,
@@ -1494,13 +1496,29 @@ export function useConnectionMutations() {
   };
 }
 
+/** True while any key rotation awaits the bridge (sent or saved). */
+export function pairingRotationInFlight(tokens: readonly PairingToken[] | undefined): boolean {
+  return (tokens ?? []).some(
+    (t) => t.rotation?.state === "sent" || t.rotation?.state === "saved",
+  );
+}
+
+/** Poll fast while a rotation is in flight so its outcome shows promptly. */
+export function pairingRefetchInterval(
+  tokens: readonly PairingToken[] | undefined,
+  poll: boolean,
+): number | false {
+  if (pairingRotationInFlight(tokens)) return 2000;
+  return poll ? 4000 : false;
+}
+
 export function usePairingTokens(enabled = true, poll = false) {
   const api = useApi();
   return useQuery({
     queryKey: keys.pairing,
     queryFn: async () =>
       (await api.get<{ tokens: PairingToken[] }>("/api/pairing")).tokens,
-    refetchInterval: poll ? 4000 : false,
+    refetchInterval: (query) => pairingRefetchInterval(query.state.data, poll),
     enabled,
   });
 }
@@ -1531,6 +1549,25 @@ export function usePairingMutations() {
     }),
     revoke: useMutation({
       mutationFn: (token: string) => api.delete(`/api/pairing/${encodeURIComponent(token)}`),
+      onSuccess: invalidate,
+    }),
+    /** "auto" pushes a new key to the live bridge ({rotation}); "manual"
+        replaces the key now and returns it once ({token}). */
+    rotate: useMutation({
+      mutationFn: (v: { id: string; mode: PairingRotateMode }) =>
+        api.post<{ rotation: PairingRotation } | { token: string }>(
+          `/api/pairing/${encodeURIComponent(v.id)}/rotate`,
+          { mode: v.mode },
+        ),
+      onSuccess: invalidate,
+    }),
+    /** Abandon the in-flight rotation the admin saw (pairing id + rotation
+        id); the server refuses with 409 if a newer one replaced it. */
+    cancelRotation: useMutation({
+      mutationFn: (v: { id: string; rotationId: string }) =>
+        api.delete<{ ok: true }>(
+          `/api/pairing/${encodeURIComponent(v.id)}/rotate?rotation_id=${encodeURIComponent(v.rotationId)}`,
+        ),
       onSuccess: invalidate,
     }),
   };

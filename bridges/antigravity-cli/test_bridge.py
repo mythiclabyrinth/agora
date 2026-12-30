@@ -3955,5 +3955,476 @@ class ScheduleGetAndMultiAskTests(unittest.TestCase):
         self.assertNotIn(bridge.SCHEDULE_SENTINEL, final)
 
 
+class _RotationWS:
+    """A fake agent socket: frames pushed in are read out; close ends it.
+    With ``ack``, it answers a ``saved`` result with Agora's rotate_token_ack."""
+
+    def __init__(self, *frames, ack=False):
+        self.inbox = asyncio.Queue()
+        for frame in frames:
+            self.inbox.put_nowait(frame)
+        self.sent = []
+        self.closed = False
+        self.ack = ack
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        frame = await self.inbox.get()
+        if frame is None:
+            raise StopAsyncIteration
+        return json.dumps(frame)
+
+    async def send(self, data):
+        frame = json.loads(data)
+        self.sent.append(frame)
+        if self.ack and frame.get("type") == "rotate_token_result" and frame.get("stage") == "saved":
+            self.inbox.put_nowait({"type": "rotate_token_ack", "rotation_id": frame["rotation_id"]})
+
+    async def close(self):
+        if not self.closed:
+            self.closed = True
+            self.inbox.put_nowait(None)
+
+
+class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
+    AGENT = "antigravity-cli"
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.dir = Path(self._tmpdir.name)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _bridge(self, source, token="old-key"):
+        b = bridge.Bridge.__new__(bridge.Bridge)
+        b.agent_id = self.AGENT
+        b.agora_url = "ws://127.0.0.1:4470"
+        b.pairing_key_source = source
+        b.outbox = asyncio.Queue()
+        b._use_pairing_key(token)
+        return b
+
+    def _env_source(self, data=b"AGORA_URL=ws://x\nAGORA_PAIRING_TOKEN=old-key\n"):
+        path = self.dir / ".env"
+        path.write_bytes(data)
+        return bridge.PairingKeySource("env_file", path)
+
+    def _frame(self, token="new-key", rotation_id="rot-1", agent_id=None):
+        return {"type": "rotate_token", "agent_id": agent_id or self.AGENT,
+                "rotation_id": rotation_id, "token": token}
+
+    def _prepare_run(self, b):
+        b.hello_agent = Mock(return_value={"id": self.AGENT})
+        b.check_cli = AsyncMock()
+
+    # ---- file writes
+
+    def test_env_file_rewrite_keeps_other_lines_and_line_endings(self):
+        source = self._env_source(b"# note\r\nAGORA_URL=wss://x\r\n"
+                                  b"export AGORA_PAIRING_TOKEN='old-key'\r\nOTHER=1")
+        source.write("new-key")
+        self.assertEqual(source.path.read_bytes(),
+                         b"# note\r\nAGORA_URL=wss://x\r\n"
+                         b"export AGORA_PAIRING_TOKEN='new-key'\r\nOTHER=1")
+        with patch.dict(bridge.os.environ, {}, clear=True):
+            bridge.load_env_file(source.path)
+            self.assertEqual(bridge.os.environ["AGORA_PAIRING_TOKEN"], "new-key")
+            self.assertEqual(bridge.os.environ["OTHER"], "1")
+        if bridge.os.name != "nt":
+            self.assertEqual(source.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), [".env"])
+
+    def test_env_file_appends_missing_line(self):
+        source = self._env_source(b"A=1")
+        source.write("new-key")
+        self.assertEqual(source.path.read_bytes(), b"A=1\nAGORA_PAIRING_TOKEN=new-key\n")
+        source = self._env_source(b"A=1\r\n# AGORA_PAIRING_TOKEN=commented\r\n")
+        source.write("new-key")
+        self.assertEqual(source.path.read_bytes(),
+                         b"A=1\r\n# AGORA_PAIRING_TOKEN=commented\r\nAGORA_PAIRING_TOKEN=new-key\r\n")
+
+    def test_token_file_rewrite(self):
+        path = self.dir / "token"
+        path.write_bytes(b"old-key\n")
+        source = bridge.PairingKeySource("file", path)
+        source.write("new-key")
+        self.assertEqual(path.read_bytes(), b"new-key\n")
+        self.assertEqual(source.read(), "new-key")
+
+    # ---- key source
+
+    def test_resolve_pairing_key_tracks_source_and_precedence(self):
+        env_file = self.dir / ".env"
+        token_file = self.dir / "token"
+        token_file.write_text("file-key\n")
+        with patch.dict(bridge.os.environ, {"AGORA_PAIRING_TOKEN": "env-key"}):
+            token, source = bridge.resolve_pairing_key("flag-key", str(token_file), env_file, False)
+            self.assertEqual((token, source.kind, source.writable), ("flag-key", "flag", False))
+            token, source = bridge.resolve_pairing_key(None, str(token_file), env_file, True)
+            self.assertEqual((token, source.kind, source.writable), ("file-key", "file", True))
+            token, source = bridge.resolve_pairing_key(None, None, env_file, False)
+            self.assertEqual((token, source.kind, source.writable), ("env-key", "env_file", True))
+            # Already in the real environment before the .env loaded: not writable.
+            token, source = bridge.resolve_pairing_key(None, None, env_file, True)
+            self.assertEqual((token, source.kind, source.writable), ("env-key", "env", False))
+        with self.assertRaises(OSError):
+            bridge.resolve_pairing_key(None, str(self.dir / "missing"), env_file, False)
+
+    def test_hello_offers_rotation_only_for_writable_key(self):
+        self.assertEqual(self._bridge(self._env_source()).pairing_hello([{"id": "a"}]),
+                         {"type": "hello", "agents": [{"id": "a"}], "capabilities": ["rotate_token"]})
+        for source in (bridge.PairingKeySource("env"), bridge.PairingKeySource("flag"), None):
+            with self.subTest(source=source):
+                self.assertNotIn("capabilities", self._bridge(source).pairing_hello([]))
+
+    # ---- rotate_token
+
+    async def test_refuses_flag_and_process_env_keys_before_write(self):
+        for kind in ("flag", "env"):
+            with self.subTest(kind=kind):
+                b, ws = self._bridge(bridge.PairingKeySource(kind)), _RotationWS()
+                self.assertFalse(await b._handle_rotate_token(ws, self._frame()))
+                self.assertEqual(len(ws.sent), 1)
+                result = ws.sent[0]
+                self.assertEqual((result["type"], result["rotation_id"], result["ok"], result["stage"]),
+                                 ("rotate_token_result", "rot-1", False, "before_write"))
+                self.assertNotIn("new-key", json.dumps(result))
+                self.assertEqual(b.token, "old-key")
+
+    async def test_replace_failure_reports_before_write_and_keeps_old_key(self):
+        source = self._env_source()
+        before = source.path.read_bytes()
+        b, ws = self._bridge(source), _RotationWS()
+        with patch.object(bridge.os, "replace", side_effect=PermissionError("locked")):
+            self.assertFalse(await b._handle_rotate_token(ws, self._frame()))
+        self.assertEqual([(r["ok"], r["stage"]) for r in ws.sent], [(False, "before_write")])
+        self.assertEqual(source.path.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), [".env"])
+        self.assertTrue(b.url.endswith("token=old-key"))
+
+    async def test_read_back_mismatch_restores_or_stays_silent(self):
+        source = self._env_source()
+        before = source.path.read_bytes()
+        b, ws = self._bridge(source), _RotationWS()
+        with patch.object(source, "read", return_value="something-else"):
+            self.assertFalse(await b._handle_rotate_token(ws, self._frame()))
+        self.assertEqual([(r["ok"], r["stage"]) for r in ws.sent], [(False, "before_write")])
+        self.assertEqual(source.path.read_bytes(), before)
+        # The undo fails too: the outcome is unknown, so no result at all;
+        # the old socket closes so a reconnect settles it.
+        ws = _RotationWS()
+        real_write = bridge.atomic_write_private
+        calls = []
+
+        def write_once(path, data):
+            calls.append(path)
+            if len(calls) > 1:
+                raise OSError("disk gone")
+            real_write(path, data)
+
+        with patch.object(source, "read", return_value="something-else"), \
+                patch.object(bridge, "atomic_write_private", side_effect=write_once):
+            self.assertFalse(await b._handle_rotate_token(ws, self._frame()))
+        self.assertEqual(ws.sent, [])
+        self.assertTrue(ws.closed)
+        self.assertEqual(b.token, "old-key")
+
+    async def test_saved_key_rebuilds_socket_url_and_download_credential(self):
+        source = self._env_source()
+        b, ws = self._bridge(source), _RotationWS()
+        self.assertTrue(await b._handle_rotate_token(ws, self._frame()))
+        self.assertEqual(ws.sent, [{"type": "rotate_token_result", "rotation_id": "rot-1",
+                                    "ok": True, "stage": "saved"}])
+        self.assertEqual(source.read(), "new-key")
+        self.assertEqual(b.url, "ws://127.0.0.1:4470/agent/ws?token=new-key")
+        self.assertEqual(b.http_base, "http://127.0.0.1:4470")
+        seen = []
+
+        def fake_open(request, timeout):
+            seen.append(request.get_header("Authorization"))
+            raise OSError("offline")
+
+        with patch.object(bridge._NO_REDIRECT_OPENER, "open", side_effect=fake_open):
+            bridge.materialize_attachments([{"id": "f1", "size": 3, "filename": "a.txt"}],
+                                           self.dir, b.http_base, b.token, b.agent_id)
+        self.assertEqual(seen, ["Bearer new-key"])
+        self.assertEqual(b.pairing_hello([])["rotated"], "rot-1")
+        self.assertNotIn("rotated", b.pairing_hello([]))
+
+    async def test_resend_of_saved_key_reacks_without_writing(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self.assertTrue(await b._handle_rotate_token(_RotationWS(), self._frame()))
+        # Reconnected on the old key (e.g. a crash): Agora resends.
+        b._use_pairing_key("old-key")
+        ws = _RotationWS()
+        with patch.object(bridge, "atomic_write_private", side_effect=AssertionError("rewrote")):
+            self.assertTrue(await b._handle_rotate_token(ws, self._frame()))
+        self.assertEqual([(r["ok"], r["stage"]) for r in ws.sent], [(True, "saved")])
+        self.assertEqual(b.token, "new-key")
+
+    async def test_rotation_for_another_agent_is_ignored(self):
+        source = self._env_source()
+        before = source.path.read_bytes()
+        b, ws = self._bridge(source), _RotationWS(self._frame(agent_id="someone-else"), None)
+        b._dispatch_frame = Mock()
+        self._prepare_run(b)
+        self.assertFalse(await b._pump(ws))
+        self.assertEqual(ws.sent, [])
+        self.assertEqual(source.path.read_bytes(), before)
+        b._dispatch_frame.assert_not_called()
+        self.assertEqual(b.token, "old-key")
+
+    # ---- reconnects
+
+    async def test_failed_connect_rereads_writable_key(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        urls = []
+
+        async def connect(url, **_kw):
+            urls.append(url)
+            if len(urls) == 1:
+                # A manual rotation pasted while the old key is refused.
+                source.path.write_text("AGORA_PAIRING_TOKEN=pasted-key\n")
+                raise OSError("HTTP 401")
+            raise asyncio.CancelledError
+
+        with patch.object(bridge.websockets, "connect", connect), \
+                patch.object(bridge.asyncio, "sleep", AsyncMock()):
+            with self.assertRaises(asyncio.CancelledError):
+                await b.run()
+        self.assertEqual([u.rsplit("=", 1)[1] for u in urls], ["old-key", "pasted-key"])
+        self.assertEqual(b.token, "pasted-key")
+        # A process-env key can't change underneath the bridge.
+        b = self._bridge(bridge.PairingKeySource("env"))
+        self.assertFalse(b._reread_pairing_key())
+
+    async def test_rotation_reconnects_without_dropping_turns_or_frames(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        b.handle_history_response = Mock()
+        turn = asyncio.create_task(asyncio.sleep(30))
+        old = _RotationWS(self._frame(), ack=True)
+        new = _RotationWS()
+        done = asyncio.Event()
+        calls = []
+
+        async def connect(url, **_kw):
+            calls.append(url)
+            if len(calls) == 1:
+                return old
+            if len(calls) == 2:
+                # Queued while reconnecting: must reach the new socket.
+                b.outbox.put_nowait({"type": "outbound", "text": "queued"})
+                done.set()
+                return new
+            raise asyncio.CancelledError
+
+        with patch.object(bridge.websockets, "connect", connect):
+            runner = asyncio.create_task(b.run())
+            await asyncio.wait_for(done.wait(), 2)
+            for _ in range(50):
+                if len(new.sent) >= 2:
+                    break
+                await asyncio.sleep(0)
+            # A reply already on the old socket still reaches its turn.
+            old.inbox.put_nowait({"type": "history_response", "agent_id": self.AGENT,
+                                  "request_id": "h1"})
+            for _ in range(50):
+                if b.handle_history_response.called:
+                    break
+                await asyncio.sleep(0)
+            await old.close()  # Agora commits and closes the old-key socket.
+            runner.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await runner
+        self.assertEqual([r["type"] for r in old.sent], ["hello", "rotate_token_result"])
+        self.assertEqual(old.sent[0]["capabilities"], ["rotate_token"])
+        self.assertEqual(calls[1], "ws://127.0.0.1:4470/agent/ws?token=new-key")
+        self.assertEqual(new.sent[0]["type"], "hello")
+        self.assertEqual(new.sent[0]["rotated"], "rot-1")
+        self.assertEqual(new.sent[0]["capabilities"], ["rotate_token"])
+        self.assertIn({"type": "outbound", "text": "queued"}, new.sent)
+        b.handle_history_response.assert_called_once()
+        self.assertFalse(turn.done())
+        turn.cancel()
+
+    async def _run_until(self, b, connect, predicate, steps=400):
+        """Run the bridge with ``connect`` until ``predicate()``; then cancel."""
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(_delay, *args, **kwargs):
+            await real_sleep(0)
+
+        with patch.object(bridge.websockets, "connect", connect), \
+                patch.object(bridge.asyncio, "sleep", fast_sleep):
+            runner = asyncio.create_task(b.run())
+            try:
+                for _ in range(steps):
+                    if predicate():
+                        break
+                    await real_sleep(0.001)
+            finally:
+                runner.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await runner
+
+    async def test_rotation_waits_for_ack_before_opening_new_socket(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        old = _RotationWS(self._frame())
+        new = _RotationWS()
+        sockets = [old, new]
+        urls = []
+
+        async def connect(url, **_kw):
+            urls.append(url)
+            if sockets:
+                return sockets.pop(0)
+            await asyncio.Event().wait()
+
+        real_sleep = asyncio.sleep
+        with patch.object(bridge.websockets, "connect", connect):
+            runner = asyncio.create_task(b.run())
+            for _ in range(200):
+                if len(old.sent) >= 2:
+                    break
+                await real_sleep(0.001)
+            # Saved, but not acked yet: the new socket waits, and frames
+            # queued now go nowhere until it opens (never onto the old one).
+            b.outbox.put_nowait({"type": "outbound", "text": "after saved"})
+            await real_sleep(0.05)
+            self.assertEqual(len(urls), 1)
+            self.assertEqual([r["type"] for r in old.sent], ["hello", "rotate_token_result"])
+            # An ack for another rotation doesn't count.
+            old.inbox.put_nowait({"type": "rotate_token_ack", "rotation_id": "rot-0"})
+            await real_sleep(0.02)
+            self.assertEqual(len(urls), 1)
+            old.inbox.put_nowait({"type": "rotate_token_ack", "rotation_id": "rot-1"})
+            for _ in range(200):
+                if len(new.sent) >= 2:
+                    break
+                await real_sleep(0.001)
+            runner.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await runner
+        self.assertEqual(urls[1], "ws://127.0.0.1:4470/agent/ws?token=new-key")
+        self.assertEqual([r["type"] for r in old.sent], ["hello", "rotate_token_result"])
+        self.assertEqual(new.sent[0]["type"], "hello")
+        self.assertIn({"type": "outbound", "text": "after saved"}, new.sent)
+
+    async def test_rotation_stops_sending_on_old_socket_before_saved(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        b.outbox.put_nowait({"type": "outbound", "text": "before"})
+        old = _RotationWS(ack=True)
+        new = _RotationWS()
+        sockets = [old, new]
+
+        async def connect(url, **_kw):
+            if sockets:
+                return sockets.pop(0)
+            await asyncio.Event().wait()
+
+        async def push_rotation():
+            # Delivered once "before" went out on the old socket.
+            while len(old.sent) < 2:
+                await asyncio.sleep(0.001)
+            old.inbox.put_nowait(self._frame())
+
+        pusher = asyncio.create_task(push_rotation())
+        await self._run_until(b, connect, lambda: len(new.sent) >= 1)
+        pusher.cancel()
+        self.assertEqual([r.get("type") for r in old.sent], ["hello", "outbound", "rotate_token_result"])
+        self.assertEqual(old.sent[-1]["stage"], "saved")
+
+    async def test_rotation_reconnects_after_ack_timeout(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        old = _RotationWS(self._frame())  # an older Agora: never acks
+        new = _RotationWS()
+        sockets = [old, new]
+        urls = []
+
+        async def connect(url, **_kw):
+            urls.append(url)
+            if sockets:
+                return sockets.pop(0)
+            await asyncio.Event().wait()
+
+        with patch.object(bridge, "ROTATE_ACK_TIMEOUT", 0.05):
+            await self._run_until(b, connect, lambda: len(new.sent) >= 1)
+        self.assertEqual(urls[1], "ws://127.0.0.1:4470/agent/ws?token=new-key")
+        self.assertEqual(new.sent[0]["rotated"], "rot-1")
+
+    def _write_then_fail_undo(self, source):
+        """source.write that lands the new key but reports it unverified."""
+        def write(token):
+            source.path.write_text(f"AGORA_PAIRING_TOKEN={token}\n")
+            raise bridge.PairingKeyNotSaved("did not read back the new key", written=True)
+        return write
+
+    async def test_uncertain_write_reconnects_and_commits_on_reread_key(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        old = _RotationWS(self._frame())
+        new = _RotationWS()
+        sockets = [old, new]
+        urls = []
+
+        async def connect(url, **_kw):
+            urls.append(url)
+            if sockets:
+                return sockets.pop(0)
+            await asyncio.Event().wait()
+
+        with patch.object(source, "write", side_effect=self._write_then_fail_undo(source)):
+            await self._run_until(b, connect, lambda: len(new.sent) >= 1)
+        # No result on the old socket; it was closed, and the reconnect
+        # picked the new key up from the .env (Agora commits on it).
+        self.assertEqual([r["type"] for r in old.sent], ["hello"])
+        self.assertTrue(old.closed)
+        self.assertEqual(urls[1], "ws://127.0.0.1:4470/agent/ws?token=new-key")
+        self.assertEqual(new.sent[0]["type"], "hello")
+
+    async def test_uncertain_write_settles_through_resend_on_old_key(self):
+        source = self._env_source()
+        b = self._bridge(source)
+        self._prepare_run(b)
+        # The re-read misses the new key (say the file was briefly
+        # unreadable): the bridge comes back on the old key, Agora resends,
+        # and the read-back finds the key already saved.
+        b._reread_pairing_key = Mock(return_value=False)
+        old = _RotationWS(self._frame())
+        again = _RotationWS(self._frame(), ack=True)
+        new = _RotationWS()
+        sockets = [old, again, new]
+        urls = []
+
+        async def connect(url, **_kw):
+            urls.append(url)
+            if sockets:
+                return sockets.pop(0)
+            await asyncio.Event().wait()
+
+        with patch.object(source, "write", side_effect=self._write_then_fail_undo(source)) as write:
+            await self._run_until(b, connect, lambda: len(new.sent) >= 1)
+        self.assertEqual(write.call_count, 1)
+        self.assertTrue(old.closed)
+        self.assertEqual([u.rsplit("=", 1)[1] for u in urls], ["old-key", "old-key", "new-key"])
+        self.assertEqual([(r.get("ok"), r.get("stage")) for r in again.sent[1:]], [(True, "saved")])
+        self.assertEqual(new.sent[0]["rotated"], "rot-1")
+
+
 if __name__ == "__main__":
     unittest.main()

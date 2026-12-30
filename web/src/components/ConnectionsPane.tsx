@@ -26,6 +26,7 @@ import { useUiState } from "../state/ui";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentStatus } from "./AgentStatus";
 import { AgentsDirectory } from "./AgentsDirectory";
+import { CommandBlock, copyText } from "./CommandBlock";
 
 type Tab = "list" | "add";
 type AddKind = "pantheo" | "coding" | PairingKind;
@@ -127,18 +128,6 @@ const DEFINITION_BY_KIND = Object.fromEntries(
   ADD_DEFINITIONS.map(definition => [definition.kind, definition]),
 ) as Record<ConnectableKind, AddDefinition>;
 
-function copyText(text: string, what = "Copied") {
-  void (async () => {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
-      await navigator.clipboard.writeText(text);
-      toast(what, { variant: "ok" });
-    } catch {
-      toast("Couldn't copy — select the text and copy it manually", { variant: "warn" });
-    }
-  })();
-}
-
 function displayDefinition(token: PairingToken): AddDefinition | null {
   const kind = inferPairingKind(token);
   return kind ? DEFINITION_BY_KIND[kind] : null;
@@ -156,17 +145,6 @@ function AgentMark({ definition, small = false }: { definition: AddDefinition | 
     <span className={`conn-agent-glyph${small ? " small" : ""}`}>
       <Icon name="bot" />
     </span>
-  );
-}
-
-function CommandBlock({ text, label }: { text: string; label: string }) {
-  return (
-    <div className="conn-command">
-      <code>{text}</code>
-      <button className="btn sm" onClick={() => copyText(text, `${label} copied`)}>
-        <Icon name="file-text" /> Copy
-      </button>
-    </div>
   );
 }
 

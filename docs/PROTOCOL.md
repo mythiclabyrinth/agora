@@ -827,6 +827,109 @@ findings as a second message in the same conversation. Clients must not assume
 a reply-per-message rhythm, and an agent that speaks unprompted should keep it
 to work a human actually asked for.
 
+### Rotating a pairing key
+
+An admin can replace a pairing key from the app without breaking a running
+bridge. There are two paths. The pairing **id** (not the key) names the record
+in both.
+
+**Automatic** (`POST /api/pairing/{id}/rotate {"mode": "auto"}` → `{rotation}`).
+Agora creates a next key, saves it to `config.json`, and only then pushes it to
+the bridge. The old key keeps working until the bridge reconnects with the new
+one.
+
+Agora offers this only when all of these hold (`auto_rotate` in
+`GET /api/pairing` reports the result and a plain reason when it is refused):
+
+- The key is **dedicated**: exactly one agent has ever registered with it
+  (agents with `source = "pairing:{id}"`, plus older rows recorded as
+  `pairing:{name}` when no other pairing shares that name; an offline sibling
+  still counts).
+- That agent is live right now on a socket that used the **current** key.
+- That socket's `hello` advertised the `rotate_token` capability, at the top
+  level of the frame:
+
+```jsonc
+{"type": "hello", "capabilities": ["rotate_token"], "agents": [...]}
+```
+
+A bridge should send `rotate_token` only if it can write its key back to where
+it read it (a token file, or its own `.env`). A key from `--token` or the real
+process environment can't be updated, so leave the capability out.
+
+The frames:
+
+```jsonc
+// Agora → you, only on the socket that used the current key and registered
+// the expected agent_id.
+{"type": "rotate_token", "agent_id": "claude", "rotation_id": "...", "token": "<new key>"}
+
+// you → Agora, on that same socket:
+// you definitely did not write the key. Agora drops the next key and marks
+// the rotation failed; the old key keeps working.
+{"type": "rotate_token_result", "rotation_id": "...", "ok": false,
+ "stage": "before_write", "error": "token file is read-only"}
+// you wrote the key atomically and read it back. Both keys stay valid.
+{"type": "rotate_token_result", "rotation_id": "...", "ok": true, "stage": "saved"}
+
+// Agora → you, on the old socket, once it has handled `saved`:
+{"type": "rotate_token_ack", "rotation_id": "..."}
+```
+
+Make `saved` the **last** frame you send on the old socket: stop sending there
+first and keep anything still queued for the new socket. Agora handles one
+socket's frames in order, so the `rotate_token_ack` means everything you sent
+before `saved` has been handled. Wait for it (about 10 seconds at most; an
+older Agora never sends it) before you connect on the new key. Otherwise a
+frame still in flight on the old socket can be dropped once the agent moves to
+the new one. Keep reading the old socket meanwhile; it may still carry frames
+for you.
+
+Then reconnect with the new key (use it for `/agent/files/...` downloads
+too). Agora **commits** when the expected agent completes its `hello` on a
+socket that used the new key: the new key becomes the only key, and every
+socket still on the old key is closed after the frames already queued to it
+are sent. You may add `"rotated": "<rotation_id>"`
+to that `hello`; it is informational only, since the new key itself identifies
+the rotation.
+
+Rules worth knowing:
+
+- Results for an older `rotation_id`, from another socket, or out of order are
+  ignored. Once a rotation is `saved`, a later `before_write` can't fail it.
+- If the expected agent registers on the **old** key while the rotation is
+  still pending (the first frame was lost, say), Agora sends the same
+  `rotate_token` frame again. A bridge that already saved that `rotation_id`
+  should just ack `saved` again and reconnect.
+- If you wrote the key but can't tell whether it stuck (the read-back failed
+  and so did putting the old key back), send no result: close the old socket
+  and reconnect. If the new key is in your file, reconnecting with it commits;
+  if you come back on the old key, the resent frame meets a file that already
+  holds the key, so you ack `saved`.
+- Cancelling (`DELETE /api/pairing/{id}/rotate`) drops the next key. While the
+  state is `sent` or `saved` the bridge may already hold only the new key, so
+  the apps ask before cancelling and suggest a manual rotation instead.
+- The pending rotation lives in `config.json`, so a server restart keeps both
+  keys valid and the rotation state intact.
+- `GET /api/pairing` returns `rotation` (`{id, agent_id, state: "sent" |
+  "saved" | "failed", error?, started_at, updated_at}` or `null`). The next key
+  itself is never returned by any API.
+- Neither side should ever log a key.
+
+**Manual** (`POST /api/pairing/{id}/rotate {"mode": "manual"}` → `{token}`).
+Always available, including for offline, shared or older bridges. The key is
+replaced at once; sockets on the old key and on any pending next key are
+closed, and the new key is shown once for the operator to paste into every
+bridge that used it.
+
+**Cancel** (`DELETE /api/pairing/{id}/rotate` → `{ok: true}`). Drops the next
+key and the rotation; sockets on the next key are closed and the current key
+keeps working. If the bridge already said `saved`, it may hold only the new
+key and will be locked out until given the current key by hand.
+
+Revoking (`DELETE /api/pairing/{key}`) works mid-rotation with either key and
+closes sockets on both.
+
 ## Bridge kits
 
 [`bridges/claude-cli`](../bridges/claude-cli/README.md) is a ready-made dial-in

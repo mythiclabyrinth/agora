@@ -877,7 +877,36 @@ export interface PairingToken {
      this token is up, and the agents it registered (empty until its hello). */
   connected?: boolean;
   agents?: { id: string; name: string }[];
+  /** In-flight or last failed key rotation; null when none. The pending
+      replacement key itself is never sent to clients. */
+  rotation?: PairingRotation | null;
+  /** Whether Agora can push a new key to this bridge itself (server-computed). */
+  auto_rotate?: PairingAutoRotate;
 }
+
+/** "sent": key pushed, no reply yet. "saved": the bridge wrote it (settled
+    when it reconnects on the new key). "failed": the bridge did not write
+    it; the old key keeps working. */
+export type PairingRotationState = "sent" | "saved" | "failed";
+
+export interface PairingRotation {
+  id: string;
+  agent_id: string;
+  state: PairingRotationState;
+  error?: string;
+  started_at: number;
+  updated_at: number;
+}
+
+export interface PairingAutoRotate {
+  ok: boolean;
+  /** Plain-language reason auto rotation is unavailable (when !ok). */
+  reason?: string;
+  /** The single agent the key is dedicated to, when known. */
+  agent_id?: string;
+}
+
+export type PairingRotateMode = "auto" | "manual";
 
 export interface AgentSourceAgent {
   id: string;

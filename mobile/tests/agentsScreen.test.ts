@@ -2,7 +2,7 @@ import React from "react";
 import TestRenderer, { act } from "react-test-renderer";
 import { StyleSheet, Text } from "react-native";
 import { Link, Stack } from "expo-router";
-import { useAgents, useForgetAgent } from "@agora/core";
+import { useAgents, useForgetAgent, usePairingTokens } from "@agora/core";
 import AgentsScreen from "../app/(app)/agents";
 import { useSession } from "../src/state/session";
 
@@ -10,6 +10,8 @@ jest.mock("@agora/core", () => ({
   ...jest.requireActual("@agora/core"),
   useAgents: jest.fn(),
   useForgetAgent: jest.fn(),
+  usePairingTokens: jest.fn(),
+  usePairingMutations: () => ({ rotate: { mutate: jest.fn(), isPending: false }, cancelRotation: { mutate: jest.fn(), isPending: false } }),
 }));
 jest.mock("expo-router", () => ({
   Stack: { Screen: () => null },
@@ -28,6 +30,8 @@ beforeEach(() => {
   useSession.setState({ instanceAdmin: true, instanceAdminKnown: true });
   (useAgents as jest.Mock).mockReturnValue({ data: [online], isSuccess: true, refetch });
   (useForgetAgent as jest.Mock).mockReturnValue({ mutate: forget });
+  (usePairingTokens as jest.Mock).mockReturnValue({ data: [{ id: "example-connection", token: "k", name: "Laptop", created_at: 1,
+    rotation: null, auto_rotate: { ok: true, agent_id: "atlas" } }] });
 });
 afterEach(() => act(() => tree?.unmount()));
 
@@ -89,4 +93,18 @@ test("failed loads provide a retry without hiding cached agents", () => {
   const retry = tree.root.findAll((node) => typeof node.props.onPress === "function" && node.findAllByType(Text).some((text) => text.props.children === "Try again"))[0];
   act(() => retry.props.onPress());
   expect(refetch).toHaveBeenCalledTimes(1);
+});
+
+test("admins manage the pairing key from the expanded details; members never see it", () => {
+  render();
+  act(() => button("Connection details for Atlas").props.onPress());
+  expect(hasText("ACCESS KEY")).toBe(true);
+  expect(button("Rotate key")).toBeDefined();
+  act(() => tree.unmount());
+  useSession.setState({ instanceAdmin: false });
+  render();
+  act(() => button("Connection details for Atlas").props.onPress());
+  expect(hasText(online.source)).toBe(true);
+  expect(hasText("ACCESS KEY")).toBe(false);
+  expect(usePairingTokens).not.toHaveBeenCalledWith(false);
 });

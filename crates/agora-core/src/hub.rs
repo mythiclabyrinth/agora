@@ -538,6 +538,22 @@ struct UiSocket {
 struct PairingConn {
     token: String,
     close: Arc<Notify>,
+    /// Optional features this socket's bridge advertised in its hello
+    /// (e.g. "rotate_token"); empty until the hello arrives.
+    capabilities: Vec<String>,
+    /// Set by `close_pairing_conns_gracefully`: the socket may flush frames
+    /// it already queued. Revoke/manual/cancel closes leave it false so a
+    /// dead key is cut off at once.
+    graceful: bool,
+}
+
+/// The dial-in socket an agent is registered on, as seen by pairing-key
+/// rotation (which key it authenticated with and what its bridge can do).
+#[derive(Clone, Debug)]
+pub struct AgentPairingConn {
+    pub conn_id: u64,
+    pub token: String,
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Default)]
@@ -873,21 +889,74 @@ impl Hub {
             PairingConn {
                 token: token.to_string(),
                 close: Arc::clone(&close),
+                capabilities: Vec::new(),
+                graceful: false,
             },
         );
         close
     }
 
+    /// Record the capabilities a dial-in socket's hello advertised. The
+    /// latest hello on the socket wins.
+    pub fn set_pairing_conn_capabilities(&self, conn_id: u64, capabilities: Vec<String>) {
+        if let Some(conn) = self.state.lock().unwrap().pairing_conns.get_mut(&conn_id) {
+            conn.capabilities = capabilities;
+        }
+    }
+
+    /// The dial-in socket `agent_id` is live on, if any.
+    pub fn agent_pairing_conn(&self, agent_id: &str) -> Option<AgentPairingConn> {
+        let st = self.state.lock().unwrap();
+        let conn_id = st.agents.get(agent_id)?.conn_id;
+        st.pairing_conns.get(&conn_id).map(|conn| AgentPairingConn {
+            conn_id,
+            token: conn.token.clone(),
+            capabilities: conn.capabilities.clone(),
+        })
+    }
+
+    /// Send `frame` to `agent_id` only when its live socket authenticated
+    /// with exactly `token`. Used for rotate_token, which must never reach a
+    /// socket on another key or a different agent sharing the key.
+    pub fn send_to_pairing_agent(&self, token: &str, agent_id: &str, frame: Value) -> bool {
+        let st = self.state.lock().unwrap();
+        let Some(agent) = st.agents.get(agent_id) else {
+            return false;
+        };
+        let on_token = st
+            .pairing_conns
+            .get(&agent.conn_id)
+            .is_some_and(|conn| conn.token == token);
+        on_token && agent.tx.send(frame).is_ok()
+    }
+
     /// Ask every live socket authenticated by `token` to use its normal exit
     /// path. `notify_one` stores a permit if the socket is between loop polls.
     pub fn close_pairing_conns(&self, token: &str) -> usize {
-        let st = self.state.lock().unwrap();
+        self.close_pairing_conns_with(token, false)
+    }
+
+    /// Like `close_pairing_conns`, but each socket first flushes frames it
+    /// already queued. Only a rotation commit uses this: the key it closes
+    /// is being retired by its own bridge, not revoked.
+    pub fn close_pairing_conns_gracefully(&self, token: &str) -> usize {
+        self.close_pairing_conns_with(token, true)
+    }
+
+    fn close_pairing_conns_with(&self, token: &str, graceful: bool) -> usize {
+        let mut st = self.state.lock().unwrap();
         let mut count = 0;
-        for conn in st.pairing_conns.values().filter(|conn| conn.token == token) {
+        for conn in st.pairing_conns.values_mut().filter(|conn| conn.token == token) {
+            conn.graceful |= graceful;
             conn.close.notify_one();
             count += 1;
         }
         count
+    }
+
+    /// Whether a notified close on `conn_id` asked to flush (see above).
+    pub fn pairing_conn_graceful(&self, conn_id: u64) -> bool {
+        self.state.lock().unwrap().pairing_conns.get(&conn_id).is_some_and(|conn| conn.graceful)
     }
 
     /// Live dial-in status per pairing token: a key is present iff some
@@ -1153,19 +1222,6 @@ impl Hub {
         }
         self.store.set_agent_usage(agent_id, provider, &snapshot, captured_at);
         self.broadcast_agent_usage(agent_id);
-    }
-
-    /// Whether this exact pairing credential owns the live socket that
-    /// registered `agent_id`. Pairing display names are deliberately not an
-    /// identity boundary: multiple credentials may share one.
-    pub fn pairing_token_owns_agent(&self, token: &str, agent_id: &str) -> bool {
-        let st = self.state.lock().unwrap();
-        let Some(agent) = st.agents.get(agent_id) else {
-            return false;
-        };
-        st.pairing_conns
-            .get(&agent.conn_id)
-            .is_some_and(|conn| conn.token == token)
     }
 
     /// The channel's member agents that are live right now (id + name).
@@ -6817,6 +6873,20 @@ mod tests {
         let st = h.pairing_status();
         assert!(!st.contains_key("tok-a"));
         assert!(st.contains_key("tok-b"));
+    }
+
+    #[test]
+    fn only_a_rotation_commit_close_asks_to_flush() {
+        let h = hub();
+        let revoked = h.next_conn_id();
+        h.register_pairing_conn(revoked, "tok-a");
+        let retired = h.next_conn_id();
+        h.register_pairing_conn(retired, "tok-b");
+        assert_eq!(h.close_pairing_conns("tok-a"), 1);
+        assert_eq!(h.close_pairing_conns_gracefully("tok-b"), 1);
+        // A revoke/manual/cancel close cuts the socket off without a flush.
+        assert!(!h.pairing_conn_graceful(revoked));
+        assert!(h.pairing_conn_graceful(retired));
     }
 
     #[tokio::test]

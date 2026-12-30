@@ -240,7 +240,7 @@ function Card({
   );
 }
 
-function Credential({ label, value }: { label: string; value: string }) {
+export function Credential({ label, value }: { label: string; value: string }) {
   const { colors } = useAppTheme();
   const styles = useStyles();
   const copy = async () => {
