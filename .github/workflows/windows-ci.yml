@@ -1,0 +1,66 @@
+name: Windows server and cross-platform bridges
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "bridges/**"
+      - "crates/agora-core/**"
+      - "crates/agora-server/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/windows-ci.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bridges:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install websockets tzdata
+      - name: Install Windows test launcher helper
+        if: runner.os == 'Windows'
+        run: python -m pip install distlib
+      - name: Claude bridge
+        working-directory: bridges/claude-cli
+        run: python -m unittest test_bridge
+      - name: Codex bridge
+        if: success() || failure()
+        working-directory: bridges/codex-cli
+        run: python -m unittest test_bridge
+      - name: Cursor bridge
+        if: success() || failure()
+        working-directory: bridges/cursor-cli
+        run: python -m unittest test_bridge
+      - name: Antigravity bridge
+        if: success() || failure()
+        working-directory: bridges/antigravity-cli
+        run: python -m unittest test_bridge
+      - name: Windows launcher arguments (diagnostic)
+        if: runner.os == 'Windows' && !cancelled()
+        run: python bridges/windows_launch_test.py
+
+  server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: cargo build -p agora-server --locked
+      - run: cargo test -p agora-core -p agora-server --locked

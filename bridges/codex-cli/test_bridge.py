@@ -17,6 +17,34 @@ assert SPEC.loader
 SPEC.loader.exec_module(bridge)
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_windows_native_or_missing_launcher_preserves_name(self):
+        with patch.object(bridge.os, "name", "nt"):
+            for found in (None, "CLI Tools/codex.exe"):
+                with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
+                    self.assertEqual(bridge.checked_launcher("codex"), "codex")
+
+    def test_native_executable_after_batch_shim_on_path(self):
+        paths = {"codex": "npm/codex.cmd", "codex.exe": "native/codex.exe"}
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge.shutil, "which", side_effect=paths.get):
+            self.assertEqual(bridge.checked_launcher("codex"), "codex")
+
+    def test_rejects_windows_batch_shim(self):
+        for suffix in (".cmd", ".BAT"):
+            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"):
+                with patch.object(bridge.shutil, "which", side_effect={"codex": "codex" + suffix}.get):
+                    with self.assertRaisesRegex(SystemExit, "--codex-bin"):
+                        bridge.checked_launcher("codex")
+
+
 def setUpModule():
     environment = patch.dict(bridge.os.environ)
     environment.start()
@@ -1529,7 +1557,7 @@ class UsageTests(unittest.TestCase):
         proc.stderr.read = AsyncMock(return_value=b"")
         with patch.object(bridge.asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)) as spawn:
             asyncio.run(b.run_codex("c1", {"channel_id": "c1"}, binding, "prompt"))
-        self.assertEqual(spawn.await_args.kwargs["env"]["CODEX_HOME"], "/tmp/codex-personal")
+        self.assertEqual(spawn.await_args.kwargs["env"]["CODEX_HOME"], str(Path("/tmp/codex-personal")))
         b.refresh_usage.assert_not_awaited()
 
     def test_refresh_reads_rollouts_off_the_event_loop(self):
@@ -2635,8 +2663,8 @@ class ThreadForkTests(unittest.TestCase):
             self.assertTrue(all("--force" not in args.args and "-D" not in args.args
                                 for args in git.call_args_list))
             if calls == 4:
-                self.assertIn("Also moved a thread in this channel back to /tmp", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -2807,9 +2835,9 @@ class ThreadForkTests(unittest.TestCase):
                       "c2:42": {"worktree": dict(worktree), "cwd": "/tmp/shared"}}
         with patch.object(bridge, "_run_git", return_value=Mock(returncode=0)):
             self.assertIn("another channel", b._remove_worktree("c1", False))
-            self.assertIn("Also moved another channel back to /tmp",
+            self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_fork_cli_uses_bound_folder_and_chat_account_home(self):
@@ -3372,13 +3400,15 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             journal.parent.mkdir(parents=True)
             instance.sessions_dir_for("personal").symlink_to(work, target_is_directory=True)
 
-            def usage(percent):
-                stamp = bridge.datetime.now().astimezone().isoformat()
+            started = 1_790_000_000
+
+            def usage(percent, timestamp):
+                stamp = bridge.datetime.fromtimestamp(timestamp).astimezone().isoformat()
                 return json.dumps({"timestamp": stamp, "payload": {"type": "token_count", "rate_limits": {
                     "primary": {"used_percent": percent},
                 }}}) + "\n"
 
-            journal.write_text(usage(85))
+            journal.write_text(usage(85, started - 1))
             cached = {"windows": [{"used_percent": 20}], "captured_at": 10}
             instance.fallback_usage["personal"] = cached
             await instance.refresh_usage(panel_account="personal")
@@ -3389,7 +3419,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             async def spawn(*_args, **kwargs):
                 self.assertEqual(Path(kwargs["env"]["CODEX_HOME"]), instance.accounts["work"])
                 with journal.open("a") as stream:
-                    stream.write(usage(91))
+                    stream.write(usage(91, started + 1))
 
                 async def events():
                     yield b'{"type":"thread.started","thread_id":"t1"}\n'
@@ -3399,7 +3429,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock())
 
             binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": "t1", "session_account": "work"}
-            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+            with patch.object(bridge.time, "time", return_value=started), \
+                 patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
                 self.assertEqual(await instance.run_codex("c1", {}, binding, "continue"), "done")
             self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 91)
             self.assertIs(instance.fallback_usage["personal"], cached)
@@ -3422,9 +3453,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             journal = instance.sessions_dir_for("work") / "today/rollout-demo-t1.jsonl"
             journal.parent.mkdir(parents=True)
 
+            started = 1_790_000_000
+
             async def spawn(*_args, **_kwargs):
                 journal.write_text(json.dumps({
-                    "timestamp": bridge.datetime.now().astimezone().isoformat(),
+                    "timestamp": bridge.datetime.fromtimestamp(started + 1).astimezone().isoformat(),
                     "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": 90}}},
                 }) + "\n")
 
@@ -3433,7 +3466,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
 
                 return Mock(returncode=1, stdout=events(), stdin=Mock(), wait=AsyncMock())
 
-            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+            with patch.object(bridge.time, "time", return_value=started), \
+                 patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
                 reply = await instance.run_codex("c1", {}, {"cwd": tmp}, "continue")
             self.assertEqual(reply, "(codex error) Usage limit reached")
             self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 90)
@@ -4207,7 +4241,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             instance = make_account_bridge(tmp, f"work:{tmp}/work,personal:{tmp}/personal")
             instance._save_state()
             original = instance.state_file.read_text()
-            self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(instance.state_file.stat().st_mode & 0o777, 0o600)
             instance.bindings["c1"] = {"session_id": "new"}
             with patch.object(bridge.os, "replace", side_effect=OSError("disk full")):
                 with self.assertRaisesRegex(OSError, "disk full"):

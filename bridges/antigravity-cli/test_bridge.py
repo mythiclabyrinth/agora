@@ -19,6 +19,14 @@ assert SPEC.loader
 SPEC.loader.exec_module(bridge)
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
 class RosterPromptTests(unittest.TestCase):
     def setUp(self):
         self.frame = {
@@ -229,12 +237,20 @@ class AttachmentFetchTests(unittest.TestCase):
 class AgyBinaryTests(unittest.TestCase):
     def test_explicit_executable_path_is_resolved(self):
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "agy"
+            executable = Path(directory) / ("agy.exe" if bridge.os.name == "nt" else "agy")
             executable.write_text("#!/bin/sh\n")
             executable.chmod(0o700)
             self.assertEqual(
                 bridge.resolve_agent_bin(str(executable)), str(executable.resolve())
             )
+
+    def test_extensionless_path_uses_executable_found_by_which(self):
+        with tempfile.TemporaryDirectory() as directory:
+            requested = Path(directory) / "agy"
+            executable = requested.with_suffix(".EXE")
+            with patch.object(bridge.shutil, "which", return_value=str(executable)) as which:
+                self.assertEqual(bridge.resolve_agent_bin(str(requested)), str(executable.resolve()))
+                which.assert_called_once_with(str(requested))
 
     def test_missing_explicit_path_returns_none(self):
         self.assertIsNone(bridge.resolve_agent_bin("/definitely/missing/agy"))
@@ -1363,8 +1379,8 @@ class ThreadForkTests(unittest.TestCase):
             self.assertTrue(all("--force" not in args.args and "-D" not in args.args
                                 for args in git.call_args_list))
             if calls == 4:
-                self.assertIn("Also moved a thread in this channel back to /tmp", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -1482,9 +1498,9 @@ class ThreadForkTests(unittest.TestCase):
                       "c2:42": {"worktree": dict(worktree), "cwd": "/tmp/shared"}}
         with patch.object(bridge, "_run_git", return_value=Mock(returncode=0)):
             self.assertIn("another channel", b._remove_worktree("c1", False))
-            self.assertIn("Also moved another channel back to /tmp",
+            self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
 
@@ -2188,12 +2204,31 @@ class SessionListTests(unittest.TestCase):
         sessions = bridge.recent_sessions(10)
         self.assertEqual([s["session_id"][:8] for s in sessions],
                          ["bbbbbbbb", "aaaaaaaa", "dddddddd"])
-        self.assertEqual(sessions[0]["cwd"], str(self.project))
+        self.assertEqual(Path(sessions[0]["cwd"]).resolve(), self.project.resolve())
         self.assertEqual(sessions[0]["title"], "Fix the build")
         self.assertGreater(sessions[0]["mtime"], sessions[1]["mtime"])
         text = bridge.format_sessions(sessions[:1])
         self.assertIn('1. my project — "Fix the build"', text)
         self.assertEqual(len(bridge.recent_sessions(1)), 1)
+
+    def test_bad_workspace_does_not_interrupt_session_listing(self):
+        convert = bridge.url2pathname
+        def convert_local(path):
+            if path == "/tmp/old":
+                raise OSError("Bad URL")
+            return convert(path)
+
+        with patch.object(bridge, "url2pathname", side_effect=convert_local):
+            rows = bridge.recent_sessions(10)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[1]["cwd"], "?")
+        self.assertEqual(Path(rows[0]["cwd"]).resolve(), self.project.resolve())
+
+    def test_encoded_drive_colon_decodes_only_once(self):
+        import nturl2path
+        with patch.object(bridge, "url2pathname", nturl2path.url2pathname):
+            path = bridge._workspace_path(["file:///c%3A/Projects/literal%2520space"])
+        self.assertEqual(path.lower(), r"c:\projects\literal%20space")
 
     def test_missing_or_broken_db_is_best_effort(self):
         self.assertEqual(bridge.recent_sessions(5, Path(self.tmp.name) / "nope.db"), [])

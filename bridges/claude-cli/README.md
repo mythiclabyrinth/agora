@@ -16,6 +16,19 @@ Its reaction on the message steps through the turn — 👀 while it is working 
 at a time. Messages addressed to another agent have the 👀 removed
 and are not marked complete.
 
+## Running on Windows
+
+Install and sign in to the native `claude.exe` CLI. Put it on PATH or pass its full path with `--claude-bin`. The bridge refuses .cmd and .bat launchers on Windows because they can change prompt arguments. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+
+```powershell
+$env:PYTHONUTF8 = "1"
+py -3.12 -m pip install websockets tzdata
+$env:AGORA_URL = "wss://agora.example.com"
+$env:AGORA_PAIRING_TOKEN_FILE = "$env:USERPROFILE\agora-token.txt"
+$env:CLAUDE_ALLOWED_ROOTS = "$env:USERPROFILE\Projects"
+py -3.12 bridges/claude-cli/bridge.py
+```
+
 ## Answers that arrive later
 
 A turn does not have to hold the channel hostage. When Claude backgrounds work
@@ -87,7 +100,7 @@ follow-up machinery.
 2. On the laptop:
 
    ```bash
-   pip install websockets
+   pip install websockets tzdata
    AGORA_URL=https://<agora-host> AGORA_PAIRING_TOKEN=<token> \
      python3 bridges/claude-cli/bridge.py
    ```
@@ -495,7 +508,7 @@ Security-relevant options:
   `AGORA_PAIRING_TOKEN_FILE` / `--token-file` at a `chmod 600` file. Passing
   `--token` on the command line still works but **warns**, because it's visible
   to other local users in `ps`/`/proc`.
-- **`CLAUDE_ALLOWED_ROOTS` / `--allowed-roots`** — colon-separated directories
+- **`CLAUDE_ALLOWED_ROOTS` / `--allowed-roots`** — directories separated by `;` on Windows or `:` on Unix
   that `/new` may start a session under. The target is resolved (defeating
   `../` and symlink escapes) and must equal or sit under one of them. **When
   unset, `/new` is disabled.**

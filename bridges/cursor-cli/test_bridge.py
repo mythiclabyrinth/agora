@@ -1,3 +1,4 @@
+from contextlib import closing
 import asyncio
 import importlib.util
 import io
@@ -16,6 +17,14 @@ SPEC = importlib.util.spec_from_file_location(
 bridge = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader
 SPEC.loader.exec_module(bridge)
+
+
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
 
 
 class RosterPromptTests(unittest.TestCase):
@@ -570,12 +579,20 @@ class ModelListCacheTests(unittest.TestCase):
 class CursorBinaryTests(unittest.TestCase):
     def test_explicit_executable_path_is_resolved(self):
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "agent"
+            executable = Path(directory) / ("agent.exe" if bridge.os.name == "nt" else "agent")
             executable.write_text("#!/bin/sh\n")
             executable.chmod(0o700)
             self.assertEqual(
                 bridge.resolve_agent_bin(str(executable)), str(executable.resolve())
             )
+
+    def test_extensionless_path_uses_executable_found_by_which(self):
+        with tempfile.TemporaryDirectory() as directory:
+            requested = Path(directory) / "agent"
+            executable = requested.with_suffix(".EXE")
+            with patch.object(bridge.shutil, "which", return_value=str(executable)) as which:
+                self.assertEqual(bridge.resolve_agent_bin(str(requested)), str(executable.resolve()))
+                which.assert_called_once_with(str(requested))
 
     def test_missing_explicit_path_returns_none(self):
         self.assertIsNone(bridge.resolve_agent_bin("/definitely/missing/agent"))
@@ -1843,8 +1860,8 @@ class ThreadForkTests(unittest.TestCase):
             self.assertTrue(all("--force" not in args.args and "-D" not in args.args
                                 for args in git.call_args_list))
             if calls == 4:
-                self.assertIn("Also moved a thread in this channel back to /tmp", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -2212,9 +2229,9 @@ class ThreadForkTests(unittest.TestCase):
                       "c2:42": {"worktree": dict(worktree), "cwd": "/tmp/shared"}}
         with patch.object(bridge, "_run_git", return_value=Mock(returncode=0)):
             self.assertIn("another channel", b._remove_worktree("c1", False))
-            self.assertIn("Also moved another channel back to /tmp",
+            self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_sqlite_copy_changes_only_the_copied_agent_id(self):
@@ -2236,12 +2253,12 @@ class ThreadForkTests(unittest.TestCase):
                 copied_id = bridge.copy_cursor_session(source_id)
             db.close()
             copied = source.parent / copied_id
-            with sqlite3.connect(copied / "store.db") as result:
+            with closing(sqlite3.connect(copied / "store.db")) as result:
                 metadata = json.loads(bytes.fromhex(result.execute(
                     "SELECT value FROM meta WHERE key='0'").fetchone()[0]).decode())
                 self.assertEqual(metadata["agentId"], copied_id)
                 self.assertEqual(result.execute("SELECT data FROM blobs").fetchone()[0], b"context")
-            with sqlite3.connect(source / "store.db") as original:
+            with closing(sqlite3.connect(source / "store.db")) as original:
                 metadata = json.loads(bytes.fromhex(original.execute(
                     "SELECT value FROM meta WHERE key='0'").fetchone()[0]).decode())
                 self.assertEqual(metadata["agentId"], source_id)

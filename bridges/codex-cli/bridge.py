@@ -977,9 +977,9 @@ def _reject_insecure_ws(url: str) -> None:
 
 
 def parse_allowed_roots(raw: str) -> list[Path]:
-    """Parse a colon-separated CODEX_ALLOWED_ROOTS into resolved directories."""
+    """Parse a platform-separated CODEX_ALLOWED_ROOTS into resolved directories."""
     roots: list[Path] = []
-    for part in (raw or "").split(":"):
+    for part in (raw or "").split(os.pathsep):
         part = part.strip()
         if not part:
             continue
@@ -1461,6 +1461,18 @@ def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = 
 # --------------------------------------------------------------------- bridge
 
 
+def checked_launcher(value: str) -> str:
+    """Keep PATH lookup per spawn; reject Windows batch shims that corrupt arguments."""
+    if os.name != "nt":
+        return value
+    if not os.path.splitext(value)[1] and shutil.which(value + ".exe"):
+        return value
+    resolved = shutil.which(value) or value
+    if os.path.splitext(resolved)[1].lower() in (".cmd", ".bat"):
+        raise SystemExit("Windows batch launchers cannot preserve CLI arguments. Install native codex.exe or pass --codex-bin with the full path to codex.exe.")
+    return value
+
+
 class Bridge:
     def __init__(self, args: argparse.Namespace) -> None:
         self.token = args.token
@@ -1469,7 +1481,7 @@ class Bridge:
         self.agent_id = args.agent_id
         self.agent_name = args.agent_name
         self.avatar = load_agent_avatar(args.agent_avatar, Path(args.env_file))
-        self.codex_bin = args.codex_bin
+        self.codex_bin = checked_launcher(args.codex_bin)
         # Separate a sandbox mode embedded in CODEX_ARGS from the other base
         # args so the per-binding /sandbox choice can't collide with a
         # duplicate flag; an explicit --sandbox / CODEX_SANDBOX wins.
@@ -2539,7 +2551,7 @@ class Bridge:
         if not self.allowed_roots:
             return (
                 "/new is disabled: no allowed roots configured. Set "
-                "CODEX_ALLOWED_ROOTS (colon-separated dirs) or --allowed-roots "
+                "CODEX_ALLOWED_ROOTS (use ; on Windows, : on Unix) or --allowed-roots "
                 "on the bridge, then restart it."
             )
         try:
@@ -4711,9 +4723,9 @@ def main() -> None:
                     help="pairing token. DISCOURAGED on the CLI (visible in ps/proc); "
                          "prefer AGORA_PAIRING_TOKEN or --token-file")
     ap.add_argument("--token-file", default=os.environ.get("AGORA_PAIRING_TOKEN_FILE"),
-                    help="read the pairing token from this file (chmod 600 it)")
+                    help="read the pairing token from this file (Unix: chmod 600; Windows: restrict NTFS permissions to your account)")
     ap.add_argument("--allowed-roots", default=os.environ.get("CODEX_ALLOWED_ROOTS", ""),
-                    help="colon-separated dirs /new sessions may start under; "
+                    help="dirs (use ; on Windows, : on Unix) that /new sessions may start under; "
                          "/new is disabled when empty")
     ap.add_argument("--max-file-mb", type=int,
                     default=parse_positive_int(os.environ.get("AGORA_MAX_FILE_MB"), 10),

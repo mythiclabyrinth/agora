@@ -22,6 +22,34 @@ SPEC.loader.exec_module(bridge)
 _TMP = None
 
 
+class AllowedRootsTests(unittest.TestCase):
+    def test_two_local_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp).resolve(), Path(tmp).resolve() / "second root"]
+            roots[1].mkdir()
+            self.assertEqual(bridge.parse_allowed_roots(bridge.os.pathsep.join(map(str, roots))), roots)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_windows_native_or_missing_launcher_preserves_name(self):
+        with patch.object(bridge.os, "name", "nt"):
+            for found in (None, "CLI Tools/claude.exe"):
+                with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
+                    self.assertEqual(bridge.checked_launcher("claude"), "claude")
+
+    def test_native_executable_after_batch_shim_on_path(self):
+        paths = {"claude": "npm/claude.cmd", "claude.exe": "native/claude.exe"}
+        with patch.object(bridge.os, "name", "nt"), patch.object(bridge.shutil, "which", side_effect=paths.get):
+            self.assertEqual(bridge.checked_launcher("claude"), "claude")
+
+    def test_rejects_windows_batch_shim(self):
+        for suffix in (".cmd", ".BAT"):
+            with self.subTest(suffix=suffix), patch.object(bridge.os, "name", "nt"):
+                with patch.object(bridge.shutil, "which", side_effect={"claude": "claude" + suffix}.get):
+                    with self.assertRaisesRegex(SystemExit, "--claude-bin"):
+                        bridge.checked_launcher("claude")
+
+
 def setUpModule():
     environment = patch.dict(bridge.os.environ)
     environment.start()
@@ -412,10 +440,12 @@ class SessionApprovalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             b = ClaudeAccountTests()._bridge(tmp)
             asyncio.run(self.ask(b, b.bindings["c1"]))
-            self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
-            b.state_file.chmod(0o644)
+            if bridge.os.name == "posix":
+                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+                b.state_file.chmod(0o644)
             b._save_state()
-            self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
             restarted = ClaudeAccountTests()._bridge(tmp)
             restarted.bindings = restarted._load_state()
             asyncio.run(self.ask(restarted, restarted.bindings["c1"]))
@@ -516,7 +546,8 @@ class SessionApprovalTests(unittest.TestCase):
                 with failure, self.assertRaises(OSError):
                     b._save_state()
                 self.assertEqual(b.state_file.read_bytes(), before)
-                self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
+                if bridge.os.name == "posix":
+                    self.assertEqual(b.state_file.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(list(Path(tmp).iterdir()), [b.state_file])
 
     def test_save_failure_still_answers_the_current_request(self):
@@ -596,23 +627,24 @@ class SessionApprovalTests(unittest.TestCase):
         self.assertEqual(b._session_tools(bound), [])
 
     def test_new_use_and_worktree_rebinding_clear_approval(self):
+        folder = tempfile.mkdtemp(dir=_TMP)
         b = make_bridge()
-        b.allowed_roots = [Path("/tmp").resolve()]
+        b.allowed_roots = [Path(folder).resolve()]
         b.auto_worktree = False
         b.listings = {}
         b.sessions_limit = 10
         for command in ("new", "use", "worktree"):
             with self.subTest(command=command):
-                bound = b.bindings["c1"] = {"session_id": "s", "cwd": "/tmp"}
+                bound = b.bindings["c1"] = {"session_id": "s", "cwd": folder}
                 self.grant(bound)
                 if command == "new":
-                    b._cmd_new("c1", "/tmp")
+                    b._cmd_new("c1", folder)
                 elif command == "use":
-                    with patch.object(bridge, "find_session", return_value={"session_id": "s", "cwd": "/tmp", "last_prompt": "hi"}):
+                    with patch.object(bridge, "find_session", return_value={"session_id": "s", "cwd": folder, "last_prompt": "hi"}):
                         b._cmd_use("c1", "s")
                 else:
                     # Worktree creation/removal both reset via this entry point.
-                    b._set_binding("c1", None, "/tmp")
+                    b._set_binding("c1", None, folder)
                 self.assertEqual(b._session_tools(b.bindings["c1"]), [])
 
     def test_account_switches_keep_grants_but_missing_account_clears_them(self):
@@ -677,7 +709,8 @@ class SessionApprovalTests(unittest.TestCase):
             b._save_state()
             self.assertTrue(b.state_file.is_symlink())
             self.assertEqual(json.loads(target.read_text())["bindings"], b.bindings)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            if bridge.os.name == "posix":
+                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_permission_mode_lowering_clears_grants_including_reset(self):
@@ -2297,6 +2330,7 @@ def _fake_proc(lines, feed_delay=0.0, returncode=0, eof_after_feed=False,
     can exercise the idle window instead of draining a pre-filled buffer.
     """
     stdout = asyncio.StreamReader()
+    feeder = None
     if feed_delay:
         async def feed():
             try:
@@ -2311,7 +2345,7 @@ def _fake_proc(lines, feed_delay=0.0, returncode=0, eof_after_feed=False,
                 # The simulated child was killed while its scripted output
                 # was still being emitted.
                 pass
-        asyncio.get_running_loop().create_task(feed())
+        feeder = asyncio.get_running_loop().create_task(feed())
     else:
         for line in lines:
             stdout.feed_data(line.encode() + b"\n")
@@ -2329,7 +2363,9 @@ def _fake_proc(lines, feed_delay=0.0, returncode=0, eof_after_feed=False,
     def close_stdin():
         # A real CLI exits after stdin closes; mirror its stdout EOF for the
         # normal, non-live test process.
-        if close_feeds_eof and not stdout.at_eof():
+        if close_feeds_eof:
+            if feeder is not None:
+                feeder.cancel()
             stdout.feed_eof()
 
     proc.stdin.close = Mock(side_effect=close_stdin)
@@ -2340,6 +2376,8 @@ def _fake_proc(lines, feed_delay=0.0, returncode=0, eof_after_feed=False,
         # A real kill ends the child, so its reader sees EOF rather than
         # blocking until whatever deadline it happened to be waiting on.
         proc.returncode = -9
+        if feeder is not None:
+            feeder.cancel()
         if not stdout.at_eof():
             stdout.feed_eof()
 
@@ -2465,13 +2503,33 @@ def make_forward_bridge():
     return b
 
 
-def run_forward_with_tail(lines, feed_delay=0.0, async_followups=True,
+def run_forward_with_tail(lines, delayed_tail=(), async_followups=True,
                           idle_grace=0.01, bg_grace=0.05, tail_max=0.1):
     """Exercise run_claude and its real foreground-message posting caller."""
     b = make_forward_bridge()
     b.async_followups = async_followups
     async def main():
-        proc = _fake_proc(lines, feed_delay=feed_delay, eof_after_feed=True)
+        proc = _fake_proc(lines, eof_after_feed=not delayed_tail)
+        if delayed_tail:
+            waiting_for_tail = asyncio.Event()
+            readline = proc.stdout.readline
+            reads = 0
+
+            async def read_line():
+                nonlocal reads
+                if reads == len(lines):
+                    waiting_for_tail.set()
+                reads += 1
+                return await readline()
+
+            async def send_tail():
+                await asyncio.wait_for(waiting_for_tail.wait(), 2)
+                for line in delayed_tail:
+                    proc.stdout.feed_data(line.encode() + b"\n")
+                proc.stdout.feed_eof()
+
+            proc.stdout.readline = read_line
+            sender = asyncio.create_task(send_tail())
 
         async def fake_exec(*_args, **_kwargs):
             return proc
@@ -2485,6 +2543,8 @@ def run_forward_with_tail(lines, feed_delay=0.0, async_followups=True,
                  "author": {"type": "user", "name": "Tom"}},
                 "check the merge",
             )
+            if delayed_tail:
+                await sender
             if b.live.get("c1") and b.live["c1"].reader:
                 await asyncio.wait_for(b.live["c1"].reader, 2)
         finally:
@@ -2706,16 +2766,17 @@ class AsyncFollowupTests(unittest.TestCase):
 
     def test_blank_result_before_real_report_preserves_child_and_answer(self):
         async def run():
-            b = followup_bridge(idle=0.1)
+            b = followup_bridge(idle=2)
             _, proc = await hand_off(b, [_tasks("one", "two"), _result("started")])
             live = b.live["k"]
             live.replay_supported = True
-            b._send_to_claude = AsyncMock()
+            sent = asyncio.Event()
+            b._send_to_claude = AsyncMock(side_effect=lambda *_: sent.set())
             proc.stdout.feed_data((_tasks() + "\n").encode())
             await asyncio.sleep(0.01)
             turn = asyncio.create_task(b.run_claude(
                 "k", {"channel_id": "c1"}, b.bindings["k"], "update?"))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(sent.wait(), 1)
             uuid = b._send_to_claude.await_args.args[1]["uuid"]
             for event in (_result(""), _result("real report"),
                           _replay(uuid), _result("your answer")):
@@ -2733,18 +2794,19 @@ class AsyncFollowupTests(unittest.TestCase):
 
     def test_replay_merges_mid_report_turn_into_user_answer(self):
         async def run():
-            b = followup_bridge(idle=0.1)
+            b = followup_bridge(idle=2)
             _, proc = await hand_off(b, [_tasks("research"), _result("started")])
             live = b.live["k"]
             live.replay_supported = True
-            b._send_to_claude = AsyncMock()
+            sent = asyncio.Event()
+            b._send_to_claude = AsyncMock(side_effect=lambda *_: sent.set())
             proc.stdout.feed_data((_tasks() + "\n" +
                                    json.dumps({"type": "assistant", "message": {"content": []}})
                                    + "\n").encode())
             await asyncio.sleep(0.01)
             turn = asyncio.create_task(b.run_claude(
                 "k", {"channel_id": "c1"}, b.bindings["k"], "update?"))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(sent.wait(), 1)
             uuid = b._send_to_claude.await_args.args[1]["uuid"]
             proc.stdout.feed_data((_replay(uuid) + "\n" +
                                    _result("combined answer") + "\n").encode())
@@ -2761,14 +2823,15 @@ class AsyncFollowupTests(unittest.TestCase):
 
     def test_replayed_blank_answer_does_not_claim_later_report(self):
         async def run():
-            b = followup_bridge(idle=0.1)
+            b = followup_bridge(idle=2)
             _, proc = await hand_off(b, [_tasks("research"), _result("started")])
             live = b.live["k"]
             live.replay_supported = True
-            b._send_to_claude = AsyncMock()
+            sent = asyncio.Event()
+            b._send_to_claude = AsyncMock(side_effect=lambda *_: sent.set())
             turn = asyncio.create_task(b.run_claude(
                 "k", {"channel_id": "c1"}, b.bindings["k"], "update?"))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(sent.wait(), 1)
             replay_uuid = b._send_to_claude.await_args.args[1]["uuid"]
             proc.stdout.feed_data((_replay(replay_uuid) + "\n" +
                                    _result("") + "\n").encode())
@@ -2784,16 +2847,17 @@ class AsyncFollowupTests(unittest.TestCase):
 
     def test_user_turn_does_not_settle_report_without_prior_assistant(self):
         async def run():
-            b = followup_bridge(idle=0.1)
+            b = followup_bridge(idle=2)
             _, proc = await hand_off(b, [_tasks("research"), _result("started")])
             live = b.live["k"]
             live.replay_supported = True
-            b._send_to_claude = AsyncMock()
+            sent = asyncio.Event()
+            b._send_to_claude = AsyncMock(side_effect=lambda *_: sent.set())
             proc.stdout.feed_data((_tasks() + "\n").encode())
             await asyncio.sleep(0.01)
             turn = asyncio.create_task(b.run_claude(
                 "k", {"channel_id": "c1"}, b.bindings["k"], "update?"))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(sent.wait(), 1)
             replay_uuid = b._send_to_claude.await_args.args[1]["uuid"]
             proc.stdout.feed_data((_replay(replay_uuid) + "\n" +
                                    _result("user answer") + "\n").encode())
@@ -2810,15 +2874,16 @@ class AsyncFollowupTests(unittest.TestCase):
 
     def test_timed_out_replay_cannot_settle_real_report(self):
         async def run():
-            b = followup_bridge(idle=0.1)
-            b.timeout = 0.04
+            b = followup_bridge(idle=2)
+            b.timeout = 0.25
             _, proc = await hand_off(b, [_tasks("research"), _result("started")])
             live = b.live["k"]
             live.replay_supported = True
-            b._send_to_claude = AsyncMock()
+            sent = asyncio.Event()
+            b._send_to_claude = AsyncMock(side_effect=lambda *_: sent.set())
             turn = asyncio.create_task(b.run_claude(
                 "k", {"channel_id": "c1"}, b.bindings["k"], "update?"))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(sent.wait(), 1)
             replay_uuid = b._send_to_claude.await_args.args[1]["uuid"]
             with self.assertRaisesRegex(RuntimeError, "timed out"):
                 await turn
@@ -2975,8 +3040,7 @@ class AsyncFollowupTests(unittest.TestCase):
         for async_followups in (True, False):
             with self.subTest(async_followups=async_followups):
                 b = run_forward_with_tail(
-                    events,
-                    feed_delay=[0.001, 0.001, 0.001, 0.025, 0.002],
+                    events[:3], delayed_tail=events[3:], bg_grace=2, tail_max=3,
                     async_followups=async_followups,
                 )
                 self.assertEqual([call.args[1] for call in b.post.call_args_list], [
@@ -3073,7 +3137,7 @@ class AsyncFollowupTests(unittest.TestCase):
         reply, b = run_bridge([
             _tasks("Monitor"), _tasks(), _result("foreground answer"),
             assistant, _result("follow-up report"),
-        ], feed_delay=0.005, eof_after_feed=True, wait_live=True)
+        ], feed_delay=[0, 0, 0, 0, 0.1], eof_after_feed=True, wait_live=True, tail_grace=0.25)
         self.assertEqual(reply, "foreground answer")
         self.assertEqual([call.args[1] for call in b.post.call_args_list],
                          ["follow-up report"])
@@ -6423,8 +6487,8 @@ class ThreadForkTests(unittest.TestCase):
             self.assertTrue(all("--force" not in args.args and "-D" not in args.args
                                 for args in git.call_args_list))
             if calls == 4:
-                self.assertIn("Also moved a thread in this channel back to /tmp", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -6602,9 +6666,9 @@ class ThreadForkTests(unittest.TestCase):
                       "c2:42": {"worktree": dict(worktree), "cwd": "/tmp/shared"}}
         with patch.object(bridge, "_run_git", return_value=Mock(returncode=0)):
             self.assertIn("another channel", b._remove_worktree("c1", False))
-            self.assertIn("Also moved another channel back to /tmp",
+            self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_first_cli_turn_uses_fork_flag_and_records_new_id(self):
@@ -7309,25 +7373,26 @@ class FollowupScheduleAskTests(unittest.TestCase):
 
 
 class LimitDeferTests(unittest.TestCase):
+    NOW = 1_790_000_000
     ERROR = "(claude error) You've hit your weekly limit · resets 2:30pm"
 
     def setup_case(self, **origin_overrides):
         b = make_bridge()
         b.limit_defer = b.schedules_enabled = True
-        b.last_usage_frame = {"limited_until": 2000}
+        b.last_usage_frame = {"limited_until": self.NOW + 1000}
         origin = {"scheduled": True, "schedule_id": "s1", "turn_id": "scheduled-turn",
                   "mentioned": True, "text": "@claude-cli LOOP test\nDo work",
                   "author": {"type": "user", "id": "tom"}, **origin_overrides}
         frame = {"_limit_defer": {"frames": [origin], "result_error": True,
                                    "account": b.account}, "_ask_budget": {"schedule": 3}}
-        current = {"id": "s1", "status": "done", "run_at": 900,
+        current = {"id": "s1", "status": "done", "run_at": self.NOW - 100,
                    "schedule": {"kind": "once"}, "text": origin["text"], "text_agent": b.agent_id}
         b.request_schedule = AsyncMock(side_effect=[{"ok": True, "schedule": current}, {"ok": True}])
         return b, frame, current
 
     def defer(self, b, frame, reply=None, **kw):
         async def run():
-            with patch.object(bridge.time, "time", return_value=1000):
+            with patch.object(bridge.time, "time", return_value=self.NOW):
                 return await b._defer_limited_schedule("k", frame, reply or self.ERROR, **kw)
         return asyncio.run(run())
 
@@ -7337,19 +7402,19 @@ class LimitDeferTests(unittest.TestCase):
             result = self.defer(b, f, error)
             self.assertIn("Moved this scheduled run", result)
             self.assertEqual(b.request_schedule.call_args.args, (
-                {"op": "update", "id": "s1", "run_at": 2300}, "scheduled-turn"))
+                {"op": "update", "id": "s1", "run_at": self.NOW + 1300}, "scheduled-turn"))
             self.assertEqual(f["_ask_budget"], {"schedule": 3})
 
     def test_deferral_uses_earliest_reset_in_fallback_order(self):
         b, frame, _ = self.setup_case()
         frame["_limit_fallback_order"] = ["work", "personal"]
         b.fallback_usage.update({
-            "work": {"limited_until": 2400},
-            "personal": {"limited_until": 1800},
-            "unrelated": {"limited_until": 1200},
+            "work": {"limited_until": self.NOW + 1400},
+            "personal": {"limited_until": self.NOW + 800},
+            "unrelated": {"limited_until": self.NOW + 200},
         })
         self.assertIn("Moved", self.defer(b, frame))
-        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], 2100)
+        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], self.NOW + 1100)
 
     def test_weekly_limit_and_overloaded_fallback_reschedule_within_an_hour(self):
         instance, frame, _ = self.setup_case()
@@ -7357,12 +7422,12 @@ class LimitDeferTests(unittest.TestCase):
         instance.account = "work"
         instance.fallback_cap_blocks = {}
         instance.fallback_retry_after = {}
-        instance.fallback_limits["work"] = (1000 + 4 * 86400, True)
+        instance.fallback_limits["work"] = (self.NOW + 4 * 86400, True)
         instance.run_claude = AsyncMock(return_value="(claude error) Repeated 529 Overloaded errors")
         frame["_limit_defer"]["result_error"] = False
 
         async def run():
-            with patch.object(bridge.time, "time", return_value=1000), \
+            with patch.object(bridge.time, "time", return_value=self.NOW), \
                  patch.object(bridge.asyncio, "sleep", new_callable=AsyncMock):
                 reply = await instance._run_with_fallback(
                     "k", frame, {"fallback": True}, "scheduled work")
@@ -7371,7 +7436,7 @@ class LimitDeferTests(unittest.TestCase):
 
         self.assertIn("Moved", asyncio.run(run()))
         self.assertEqual(instance.run_claude.await_count, 3)
-        self.assertEqual(instance.request_schedule.call_args.args[0]["run_at"], 4600)
+        self.assertEqual(instance.request_schedule.call_args.args[0]["run_at"], self.NOW + 3600)
 
     def test_unknown_cap_and_clear_after_success(self):
         b, f, current = self.setup_case()
@@ -7381,7 +7446,7 @@ class LimitDeferTests(unittest.TestCase):
         for _ in range(6):
             f["_limit_defer"].pop("attempted", None)
             self.assertIn("Moved", self.defer(b, f))
-            self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], 4600)
+            self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], self.NOW + 3600)
         f["_limit_defer"].pop("attempted", None)
         self.assertIn("six retries", self.defer(b, f))
         self.assertEqual(b.request_schedule.call_count, 12)
@@ -7424,7 +7489,7 @@ class LimitDeferTests(unittest.TestCase):
                 b.request_schedule.assert_not_called()
 
     def test_preserve_paused_cancelled_and_rearmed(self):
-        for status, pending in (("paused", 900), ("cancelled", 900), ("active", 1800)):
+        for status, pending in (("paused", self.NOW - 100), ("cancelled", self.NOW - 100), ("active", self.NOW + 800)):
             b, f, current = self.setup_case()
             current.update(status=status, run_at=pending)
             self.assertIn("Not moved", self.defer(b, f))
@@ -7475,7 +7540,7 @@ class LimitDeferTests(unittest.TestCase):
             batch_frame["_limit_defer"].update(result_error=True, account=b.account)
             return self.ERROR
         b.run_claude = AsyncMock(side_effect=fail)
-        with patch.object(bridge.time, "time", return_value=1000):
+        with patch.object(bridge.time, "time", return_value=self.NOW):
             asyncio.run(b.forward_to_claude(key, frame, frame["text"]))
         self.assertEqual(b.request_schedule.call_count, 2)
         self.assertEqual(b.request_schedule.call_args.args[1], "scheduled-turn")
@@ -7502,12 +7567,12 @@ class LimitDeferTests(unittest.TestCase):
         self.assertNotIn("text", b.request_schedule.call_args.args[0])
 
     def test_recurring_unknown_reset_near_pending_time_skips_write(self):
-        for pending in (4540, 4599, 4600):
+        for pending in (self.NOW + 3540, self.NOW + 3599, self.NOW + 3600):
             with self.subTest(pending=pending):
                 b, frame, current = self.setup_case()
                 b.last_usage_frame = None
                 current.update(status="active", schedule={"kind": "interval", "seconds": 3600},
-                               last_run_at=999, updated_at=999, run_at=pending)
+                               last_run_at=self.NOW - 1, updated_at=self.NOW - 1, run_at=pending)
                 reply = self.defer(b, frame)
                 self.assertIn("Not moved", reply)
                 self.assertEqual(b.request_schedule.call_count, 1)
@@ -7515,18 +7580,18 @@ class LimitDeferTests(unittest.TestCase):
     def test_move_note_uses_stored_time(self):
         b, frame, current = self.setup_case()
         b.request_schedule.side_effect = [{"ok": True, "schedule": current},
-                                          {"ok": True, "schedule": {"run_at": 2600}}]
+                                          {"ok": True, "schedule": {"run_at": self.NOW + 1600}}]
         reply = self.defer(b, frame)
-        expected = bridge.datetime.fromtimestamp(2600).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+        expected = bridge.datetime.fromtimestamp(self.NOW + 1600).astimezone().strftime("%Y-%m-%d %H:%M %Z")
         self.assertIn("Moved this scheduled run to " + expected, reply)
-        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], 2300)
+        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], self.NOW + 1300)
 
     def test_near_cap_text_falls_back_to_thread_note(self):
         b, frame, current = self.setup_case()
         frame["_limit_defer"]["tools"] = True
         current["text"] = "@claude-cli LOOP test\n" + "x" * 19950
         reply = self.defer(b, frame)
-        self.assertEqual(b.request_schedule.call_args.args[0], {"op": "update", "id": "s1", "run_at": 2300})
+        self.assertEqual(b.request_schedule.call_args.args[0], {"op": "update", "id": "s1", "run_at": self.NOW + 1300})
         self.assertIn("Moved", reply)
         self.assertIn("The earlier run was interrupted", reply)
 
@@ -7609,9 +7674,9 @@ class LimitDeferTests(unittest.TestCase):
                 frame["_limit_defer"]["tools"] = True
                 current.update(schedule={"kind": kind}, text_agent=writer)
                 if kind != "once":
-                    current.update(status="active", last_run_at=900, updated_at=900, run_at=1500)
+                    current.update(status="active", last_run_at=self.NOW - 100, updated_at=self.NOW - 100, run_at=self.NOW + 500)
                 reply = self.defer(b, frame)
-                self.assertEqual(b.request_schedule.call_args.args[0], {"op": "update", "id": "s1", "run_at": 2300})
+                self.assertEqual(b.request_schedule.call_args.args[0], {"op": "update", "id": "s1", "run_at": self.NOW + 1300})
                 self.assertIn("The earlier run was interrupted; check what it already did before redoing it.", reply)
 
     def test_limit_wording_variants(self):
@@ -7665,14 +7730,14 @@ class LimitDeferTests(unittest.TestCase):
         b, f, _ = self.setup_case()
         f["_limit_defer"]["account"] = "other"
         self.defer(b, f)
-        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], 4600)
+        self.assertEqual(b.request_schedule.call_args.args[0]["run_at"], self.NOW + 3600)
 
     def test_recurring_only_postpones_untouched_next_fire(self):
         for kind in ("interval", "cron"):
-            for pending, edited, moved in ((1500, False, True), (3000, False, False), (1500, True, False)):
+            for pending, edited, moved in ((self.NOW + 500, False, True), (self.NOW + 2000, False, False), (self.NOW + 500, True, False)):
                 b, f, current = self.setup_case()
-                current.update(status="active", run_at=pending, last_run_at=900,
-                               updated_at=901 if edited else 900, schedule={"kind": kind})
+                current.update(status="active", run_at=pending, last_run_at=self.NOW - 100,
+                               updated_at=self.NOW - 99 if edited else self.NOW - 100, schedule={"kind": kind})
                 self.defer(b, f)
                 self.assertEqual(b.request_schedule.call_count, 2 if moved else 1)
                 if moved: self.assertNotIn("schedule", b.request_schedule.call_args.args[0])
@@ -7774,7 +7839,20 @@ class LimitDeferTests(unittest.TestCase):
                         repr({"type": "result", "result": bridge.SCHEDULE_SENTINEL + ' {"op":"get","id":"s1"}'}) +
                         '), flush=True)\n sys.exit()\n')
                 stub.write_text(source)
-                stub.chmod(0o700)
+                if os.name == "nt":
+                    # Windows needs an executable entry point for the Python fixture.
+                    try:
+                        from distlib.scripts import ScriptMaker
+                    except ImportError:
+                        self.skipTest("distlib needed on Windows")
+                    script = root / "claude-stub.py"
+                    script.write_text("#!python\n" + source)
+                    maker = ScriptMaker(tmp, tmp)
+                    maker.force = True
+                    maker.executable = sys.executable
+                    stub = Path(maker.make(script.name)[0])
+                else:
+                    stub.chmod(0o700)
                 state = root / "state.json"
                 state.write_text(json.dumps({"c-e2e": {"session_id": None, "cwd": tmp}}))
                 done = asyncio.get_running_loop().create_future()
@@ -7808,7 +7886,8 @@ class LimitDeferTests(unittest.TestCase):
                             "--agent-id", "claude-cli", "--state-file", str(state),
                             "--env-file", str(root / "absent.env"), "--allowed-roots", tmp,
                             "--claude-bin", str(stub), *(["--limit-defer"] if mode != "off" else []), "--timeout", "10",
-                            env={"PATH": os.environ["PATH"], "HOME": tmp},
+                            env={**{k: os.environ[k] for k in ("PATH", "SystemRoot", "TEMP", "TMP") if k in os.environ},
+                                 "HOME": tmp, "USERPROFILE": tmp},
                             stdout=log_file, stderr=log_file)
                         try:
                             text = await asyncio.wait_for(done, 15)
