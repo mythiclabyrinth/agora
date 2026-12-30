@@ -1861,7 +1861,7 @@ class ThreadForkTests(unittest.TestCase):
                                 for args in git.call_args_list))
             if calls == 4:
                 self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -2231,7 +2231,7 @@ class ThreadForkTests(unittest.TestCase):
             self.assertIn("another channel", b._remove_worktree("c1", False))
             self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_sqlite_copy_changes_only_the_copied_agent_id(self):

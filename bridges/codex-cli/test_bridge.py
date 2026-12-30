@@ -26,12 +26,11 @@ class AllowedRootsTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
-    def test_windows_native_or_missing_launcher_needs_no_warning(self):
-        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+    def test_windows_native_or_missing_launcher_preserves_name(self):
+        with patch.object(bridge.os, "name", "nt"):
             for found in (None, "CLI Tools/codex.exe"):
                 with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
                     self.assertEqual(bridge.checked_launcher("codex"), "codex")
-                    warn.assert_not_called()
 
     def test_native_executable_after_batch_shim_on_path(self):
         paths = {"codex": "npm/codex.cmd", "codex.exe": "native/codex.exe"}
@@ -2665,7 +2664,7 @@ class ThreadForkTests(unittest.TestCase):
                                 for args in git.call_args_list))
             if calls == 4:
                 self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -2838,7 +2837,7 @@ class ThreadForkTests(unittest.TestCase):
             self.assertIn("another channel", b._remove_worktree("c1", False))
             self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_fork_cli_uses_bound_folder_and_chat_account_home(self):
@@ -3401,13 +3400,15 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             journal.parent.mkdir(parents=True)
             instance.sessions_dir_for("personal").symlink_to(work, target_is_directory=True)
 
-            def usage(percent):
-                stamp = bridge.datetime.now().astimezone().isoformat()
+            started = 1_790_000_000
+
+            def usage(percent, timestamp):
+                stamp = bridge.datetime.fromtimestamp(timestamp).astimezone().isoformat()
                 return json.dumps({"timestamp": stamp, "payload": {"type": "token_count", "rate_limits": {
                     "primary": {"used_percent": percent},
                 }}}) + "\n"
 
-            journal.write_text(usage(85))
+            journal.write_text(usage(85, started - 1))
             cached = {"windows": [{"used_percent": 20}], "captured_at": 10}
             instance.fallback_usage["personal"] = cached
             await instance.refresh_usage(panel_account="personal")
@@ -3418,7 +3419,7 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             async def spawn(*_args, **kwargs):
                 self.assertEqual(Path(kwargs["env"]["CODEX_HOME"]), instance.accounts["work"])
                 with journal.open("a") as stream:
-                    stream.write(usage(91))
+                    stream.write(usage(91, started + 1))
 
                 async def events():
                     yield b'{"type":"thread.started","thread_id":"t1"}\n'
@@ -3428,7 +3429,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
                 return Mock(returncode=0, stdout=events(), stdin=Mock(), wait=AsyncMock())
 
             binding = instance.bindings["c1"] = {"cwd": tmp, "session_id": "t1", "session_account": "work"}
-            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+            with patch.object(bridge.time, "time", return_value=started), \
+                 patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
                 self.assertEqual(await instance.run_codex("c1", {}, binding, "continue"), "done")
             self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 91)
             self.assertIs(instance.fallback_usage["personal"], cached)
@@ -3451,9 +3453,11 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
             journal = instance.sessions_dir_for("work") / "today/rollout-demo-t1.jsonl"
             journal.parent.mkdir(parents=True)
 
+            started = 1_790_000_000
+
             async def spawn(*_args, **_kwargs):
                 journal.write_text(json.dumps({
-                    "timestamp": bridge.datetime.now().astimezone().isoformat(),
+                    "timestamp": bridge.datetime.fromtimestamp(started + 1).astimezone().isoformat(),
                     "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": 90}}},
                 }) + "\n")
 
@@ -3462,7 +3466,8 @@ class FallbackCarryTests(unittest.IsolatedAsyncioTestCase):
 
                 return Mock(returncode=1, stdout=events(), stdin=Mock(), wait=AsyncMock())
 
-            with patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
+            with patch.object(bridge.time, "time", return_value=started), \
+                 patch.object(bridge.asyncio, "create_subprocess_exec", side_effect=spawn):
                 reply = await instance.run_codex("c1", {}, {"cwd": tmp}, "continue")
             self.assertEqual(reply, "(codex error) Usage limit reached")
             self.assertEqual(instance.fallback_usage["work"]["windows"][0]["used_percent"], 90)

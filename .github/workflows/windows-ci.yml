@@ -52,7 +52,7 @@ jobs:
         if: success() || failure()
         working-directory: bridges/antigravity-cli
         run: python -m unittest test_bridge
-      - name: Windows launcher arguments
+      - name: Windows launcher arguments (diagnostic)
         if: runner.os == 'Windows' && !cancelled()
         run: python bridges/windows_launch_test.py
 

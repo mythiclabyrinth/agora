@@ -86,7 +86,7 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
 
 4. **`/new` could start a session in any directory.**
    - *Addressed:* `/new` is now gated by an allowlist. Set
-     `CLAUDE_ALLOWED_ROOTS` (colon-separated) or `--allowed-roots`; the target is
+     `CLAUDE_ALLOWED_ROOTS` (`;` on Windows, `:` on Unix) or `--allowed-roots`; the target is
      resolved (`Path.resolve()`, defeating `../`/symlink escapes) and must be
      equal to or under an allowed root. When unset, `/new` is **disabled**.
      See `_cmd_new` in [bridge.py](bridge.py).

@@ -1526,7 +1526,7 @@ def checked_launcher(value: str) -> str:
         return value
     resolved = shutil.which(value) or value
     if os.path.splitext(resolved)[1].lower() in (".cmd", ".bat"):
-        raise SystemExit("Windows batch launchers cannot preserve CLI arguments. Install native claude.exe or pass --claude-bin with its full path.")
+        raise SystemExit("Windows batch launchers cannot preserve CLI arguments. Install native claude.exe or pass --claude-bin with the full path to claude.exe.")
     return value
 
 

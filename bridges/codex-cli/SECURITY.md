@@ -84,7 +84,7 @@ ordered by decreasing severity.
      bridge's SECURITY.md for the hub-side fix sketch.
 
 4. **`/new` is gated by an allowlist.** Set `CODEX_ALLOWED_ROOTS`
-   (colon-separated) or `--allowed-roots`; the target is resolved
+   (`;` on Windows, `:` on Unix) or `--allowed-roots`; the target is resolved
    (`Path.resolve()`, defeating `../`/symlink escapes) and must be equal to or
    under an allowed root. When unset, `/new` is **disabled**. Worktrees
    (`/worktree`) obey the same roots. See `_cmd_new` in [bridge.py](bridge.py).

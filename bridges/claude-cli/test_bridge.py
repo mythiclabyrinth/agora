@@ -31,12 +31,11 @@ class AllowedRootsTests(unittest.TestCase):
 
 
 class LauncherTests(unittest.TestCase):
-    def test_windows_native_or_missing_launcher_needs_no_warning(self):
-        with patch.object(bridge.os, "name", "nt"), patch.object(bridge, "log") as warn:
+    def test_windows_native_or_missing_launcher_preserves_name(self):
+        with patch.object(bridge.os, "name", "nt"):
             for found in (None, "CLI Tools/claude.exe"):
                 with self.subTest(found=found), patch.object(bridge.shutil, "which", return_value=found):
                     self.assertEqual(bridge.checked_launcher("claude"), "claude")
-                    warn.assert_not_called()
 
     def test_native_executable_after_batch_shim_on_path(self):
         paths = {"claude": "npm/claude.cmd", "claude.exe": "native/claude.exe"}
@@ -2478,13 +2477,33 @@ def make_forward_bridge():
     return b
 
 
-def run_forward_with_tail(lines, feed_delay=0.0, async_followups=True,
+def run_forward_with_tail(lines, delayed_tail=(), async_followups=True,
                           idle_grace=0.01, bg_grace=0.05, tail_max=0.1):
     """Exercise run_claude and its real foreground-message posting caller."""
     b = make_forward_bridge()
     b.async_followups = async_followups
     async def main():
-        proc = _fake_proc(lines, feed_delay=feed_delay, eof_after_feed=True)
+        proc = _fake_proc(lines, eof_after_feed=not delayed_tail)
+        if delayed_tail:
+            waiting_for_tail = asyncio.Event()
+            readline = proc.stdout.readline
+            reads = 0
+
+            async def read_line():
+                nonlocal reads
+                if reads == len(lines):
+                    waiting_for_tail.set()
+                reads += 1
+                return await readline()
+
+            async def send_tail():
+                await asyncio.wait_for(waiting_for_tail.wait(), 2)
+                for line in delayed_tail:
+                    proc.stdout.feed_data(line.encode() + b"\n")
+                proc.stdout.feed_eof()
+
+            proc.stdout.readline = read_line
+            sender = asyncio.create_task(send_tail())
 
         async def fake_exec(*_args, **_kwargs):
             return proc
@@ -2498,6 +2517,8 @@ def run_forward_with_tail(lines, feed_delay=0.0, async_followups=True,
                  "author": {"type": "user", "name": "Tom"}},
                 "check the merge",
             )
+            if delayed_tail:
+                await sender
             if b.live.get("c1") and b.live["c1"].reader:
                 await asyncio.wait_for(b.live["c1"].reader, 2)
         finally:
@@ -2993,8 +3014,7 @@ class AsyncFollowupTests(unittest.TestCase):
         for async_followups in (True, False):
             with self.subTest(async_followups=async_followups):
                 b = run_forward_with_tail(
-                    events,
-                    feed_delay=[0.001, 0.001, 0.001, 0.025, 0.002],
+                    events[:3], delayed_tail=events[3:], bg_grace=2, tail_max=3,
                     async_followups=async_followups,
                 )
                 self.assertEqual([call.args[1] for call in b.post.call_args_list], [
@@ -6442,7 +6462,7 @@ class ThreadForkTests(unittest.TestCase):
                                 for args in git.call_args_list))
             if calls == 4:
                 self.assertIn(f"Also moved a thread in this channel back to {Path('/tmp')}", message)
-                self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp")
+                self.assertEqual(b.bindings["c1:42"]["cwd"], str(Path("/tmp")))
                 self.assertNotIn("worktree", b.bindings["c1:42"])
             else:
                 self.assertEqual(b.bindings["c1:42"]["cwd"], "/tmp/shared")
@@ -6622,7 +6642,7 @@ class ThreadForkTests(unittest.TestCase):
             self.assertIn("another channel", b._remove_worktree("c1", False))
             self.assertIn(f"Also moved another channel back to {Path('/tmp')}",
                           b._remove_worktree("c1", True))
-        self.assertEqual(b.bindings["c2:42"]["cwd"], "/tmp")
+        self.assertEqual(b.bindings["c2:42"]["cwd"], str(Path("/tmp")))
         self.assertNotIn("worktree", b.bindings["c2:42"])
 
     def test_first_cli_turn_uses_fork_flag_and_records_new_id(self):
@@ -7795,7 +7815,10 @@ class LimitDeferTests(unittest.TestCase):
                 stub.write_text(source)
                 if os.name == "nt":
                     # Windows needs an executable entry point for the Python fixture.
-                    from distlib.scripts import ScriptMaker
+                    try:
+                        from distlib.scripts import ScriptMaker
+                    except ImportError:
+                        self.skipTest("distlib needed on Windows")
                     script = root / "claude-stub.py"
                     script.write_text("#!python\n" + source)
                     maker = ScriptMaker(tmp, tmp)

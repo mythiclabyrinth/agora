@@ -462,7 +462,7 @@ Security-relevant options:
   `AGORA_PAIRING_TOKEN_FILE` / `--token-file` at a `chmod 600` file. Passing
   `--token` on the command line still works but **warns**, because it's visible
   to other local users in `ps`/`/proc`.
-- **`CODEX_ALLOWED_ROOTS` / `--allowed-roots`** — colon-separated directories
+- **`CODEX_ALLOWED_ROOTS` / `--allowed-roots`** — directories separated by `;` on Windows or `:` on Unix
   that `/new` may start a session under. The target is resolved (defeating
   `../` and symlink escapes) and must equal or sit under one of them. **When
   unset, `/new` is disabled.**
