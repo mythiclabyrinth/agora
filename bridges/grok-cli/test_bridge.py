@@ -239,6 +239,8 @@ class FailureClassifierTests(unittest.TestCase):
     def test_reset_only_when_grok_states_one(self):
         now = time.time()
         self.assertEqual(bridge.limit_reset_at('{"retry_after_ms": 90000}', now), now + 90)
+        self.assertEqual(bridge.limit_reset_at('{"retryAfterMs": 60000}', now), now + 60)
+        self.assertEqual(bridge.limit_reset_at("Retry-After-Ms: 30000", now), now + 30)
         self.assertEqual(bridge.limit_reset_at("retry after 30 seconds", now), now + 30)
         stamp = bridge.limit_reset_at("limit resets at 2099-01-01T00:00:00Z", now)
         self.assertGreater(stamp, now)
@@ -1175,6 +1177,57 @@ class ReviewFixTests(BridgeCase):
         self.assertNotIn("GROK_MODEL", env)
         self.assertIn("GROK_SANDBOX", env)  # grok's own settings still pass
         self.assertIn("PATH", env)
+
+    def test_api_key_status_matches_what_child_env_forwards(self):
+        """PR #285 CI review: one named account with XAI_API_KEY is usable."""
+        bare = self.tmp / "grok-bare"
+        bare.mkdir()
+        with patch.dict(os.environ, {"XAI_API_KEY": "x"}):
+            single = self.make(accounts=f"work:{bare}")
+            self.assertIn("XAI_API_KEY", single.child_env())
+            self.assertTrue(single._api_key_ok())
+            self.assertNotEqual(single._account_status("work"), "unavailable")
+            several = self.make()
+            self.assertNotIn("XAI_API_KEY", several.child_env())
+            self.assertFalse(several._api_key_ok())
+
+    def test_here_pins_a_chat_already_on_the_bridge_wide_account(self):
+        """Local gate: /switch work --here must pin, or /switch personal moves it."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": "/tmp", "session_id": SID, "session_account": "work"}
+        self.assertIn("now pinned to work", b._cmd_switch("work --here", "c1"))
+        self.assertEqual(b.bindings["c1"]["account"], "work")
+        self.assertEqual(b.bindings["c1"]["session_id"], SID)
+        self.assertIn("Already on work", b._cmd_switch("work --here", "c1"))
+        b._cmd_switch("personal")
+        self.assertEqual(b.bindings["c1"]["session_id"], SID)
+        self.assertEqual(b.binding_account(b.bindings["c1"]), "work")
+
+    def test_pinning_the_current_account_drops_a_session_held_elsewhere(self):
+        """Local gate: a fallback-made session on personal cannot resume on work."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": "/tmp", "session_id": SID, "session_account": "personal"}
+        reply = b._cmd_switch("work --here", "c1")
+        self.assertIn("now pinned to work", reply)
+        self.assertIn("starts a new Grok session", reply)
+        self.assertIsNone(b.bindings["c1"]["session_id"])
+
+    def test_save_state_keeps_bindings_and_drops_unsettled_forks(self):
+        b = self.make()
+        b.bindings["c1"] = {"cwd": "/tmp", "session_id": SID, "session_account": "work"}
+        b.bindings["c1:t"] = {"cwd": "/tmp", "_fork_context": ""}
+        b._save_state()
+        saved = json.loads(b.state_file.read_text())["bindings"]
+        self.assertEqual(saved["c1"]["session_id"], SID)
+        self.assertNotIn("c1:t", saved)
+
+    def test_fallback_here_refuses_while_a_run_is_in_flight(self):
+        """PR #285 CI review: same guard as /switch --here."""
+        b = self.make()
+        b.bindings["c1"] = {"cwd": "/tmp"}
+        b.busy.add("c1")
+        self.assertIn("in flight", b._cmd_fallback("c1", "off --here"))
+        self.assertNotIn("fallback", b.bindings["c1"])
 
 
 if __name__ == "__main__":

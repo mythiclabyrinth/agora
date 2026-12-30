@@ -39,6 +39,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -246,7 +247,7 @@ def limit_reset_at(text: str, now: float | None = None) -> float | None:
     """
     now = time.time() if now is None else now
     lowered = text or ""
-    match = re.search(r"retry_after_ms\D{0,4}(\d{1,10})", lowered)
+    match = re.search(r"retry[_-]?after[_-]?ms\D{0,4}(\d{1,10})", lowered, re.I)
     if match:
         return now + int(match.group(1)) / 1000
     match = re.search(r"retry(?:ing)? after (\d{1,7}) ?(?:s|sec|seconds)\b", lowered, re.I)
@@ -1580,6 +1581,9 @@ class Bridge:
         # binding key -> token/cost estimate of the last completed turn.
         self.last_turn: dict[str, dict] = {}
         self.state_file = Path(args.state_file)
+        # Workers and the loop both save; without this an older snapshot
+        # could replace a newer state file.
+        self._state_lock = threading.Lock()
         self.bindings: dict[str, dict] = self._load_state()  # may set self.account
         self.listings: dict[str, list[dict]] = {}  # binding key -> last /sessions result
         self.busy: set[str] = set()
@@ -1711,12 +1715,27 @@ class Bridge:
         return bindings
 
     def _save_state(self) -> None:
+        with self._state_lock:
+            self._write_state()
+        if self._off_loop_thread():
+            # asyncio.to_thread workers save state too; the panel walks
+            # bindings and its sent-caches, which belong to the loop.
+            self.loop.call_soon_threadsafe(self._update_usage_panel)
+        else:
+            self._update_usage_panel()
+
+    def _write_state(self) -> None:
         state_file = self.state_file.resolve()
         state_file.parent.mkdir(parents=True, exist_ok=True)
+        # /use, /new and /worktree save from asyncio.to_thread workers while
+        # the loop keeps adding bindings. dict() and the default (C) JSON
+        # encoder copy without running Python bytecode, so the GIL is not
+        # released mid-walk; only private copies get indented.
+        snapshot = json.loads(json.dumps(dict(self.bindings)))
         payload = json.dumps({
             "_v": 2, "account": self.account,
             "account_paths": {name: str(path) for name, path in self.accounts.items()},
-            "bindings": {key: value for key, value in self.bindings.items()
+            "bindings": {key: value for key, value in snapshot.items()
                          if isinstance(value, dict) and "_fork_context" not in value},
         }, indent=2)
         fd, temporary = tempfile.mkstemp(prefix=f".{state_file.name}.", dir=state_file.parent)
@@ -1728,12 +1747,6 @@ class Bridge:
             os.replace(temporary, state_file)
         finally:
             Path(temporary).unlink(missing_ok=True)
-        if self._off_loop_thread():
-            # asyncio.to_thread workers save state too; the panel walks
-            # bindings and its sent-caches, which belong to the loop.
-            self.loop.call_soon_threadsafe(self._update_usage_panel)
-        else:
-            self._update_usage_panel()
 
     # ---------------------------------------------------------- accounts
 
@@ -1787,8 +1800,12 @@ class Bridge:
         return env
 
     def _api_key_ok(self) -> bool:
-        """XAI_API_KEY stands in for a login only on the single implicit account."""
-        return list(self.accounts) == [DEFAULT_ACCOUNT]
+        """XAI_API_KEY stands in for a login only with one account.
+
+        Must match child_env, which forwards the key only when there is a
+        single account, or the status would call a working account unusable.
+        """
+        return len(self.accounts) == 1
 
     def _account_status(self, name: str, now: float | None = None) -> str:
         """usable | limited | unavailable, as the usage panel shows it."""
@@ -2579,7 +2596,7 @@ class Bridge:
     def _worktree_list(self) -> str:
         rows = [
             (k, b["worktree"])
-            for k, b in self.bindings.items()
+            for k, b in dict(self.bindings).items()  # runs in a to_thread worker
             if isinstance(b, dict) and b.get("worktree")
         ]
         if not rows:
@@ -2594,7 +2611,7 @@ class Bridge:
         wt = (self.bindings.get(key) or {}).get("worktree")
         if not wt:
             return "No worktree on this thread."
-        others = [other for other, binding in self.bindings.items()
+        others = [other for other, binding in dict(self.bindings).items()  # to_thread worker
                   if other != key and isinstance(binding, dict)
                   and (binding.get("worktree") or {}).get("path") == wt["path"]]
         if others:
@@ -2965,6 +2982,8 @@ class Bridge:
         if len(parts) == 2 and parts[1] == "--here":
             if key not in self.bindings:
                 return "Send a message in this chat first, then use /fallback here."
+            if key in self.busy:
+                return "A run is still in flight here. Wait for it, or /stop it first."
             binding = self.bindings[key]
             if parts[0] in ("on", "off"):
                 binding["fallback"] = parts[0] == "on"
@@ -3037,7 +3056,10 @@ class Bridge:
                 if name == "--reset" and key in self.bindings and binding.pop("account", None):
                     self._save_state()
                     return f"This chat now follows the bridge-wide account {target}. Its session was kept."
-                return f"Already on {target} in this chat."
+                if name == "--reset" or binding.get("account"):
+                    return f"Already on {target} in this chat."
+                # Unpinned but already on the bridge-wide account: pin it so a
+                # later bridge-wide /switch leaves this chat alone (below).
             if name != "--reset" and (problem := account_login_problem(self.accounts[name], self._api_key_ok())):
                 return f"Cannot switch to {name}: {problem}."
             self.bindings[key] = binding
@@ -3057,6 +3079,8 @@ class Bridge:
                          else "Its next message starts a new Grok session (sessions stay with "
                               "the account that made them).")
             notice = self._pin_fallback_notice(binding) if name != "--reset" else ""
+            if target == previous:
+                return f"This chat is now pinned to {target}. {next_turn}{notice}"
             return f"This chat switched from {previous} to {target}. {next_turn}{notice}"
         if not arg:
             return self._format_accounts(key)
