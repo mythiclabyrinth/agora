@@ -22,6 +22,7 @@ export function inferPairingKind(token: {
   if (matches("claude")) return "claude";
   // `agy` is the Antigravity CLI binary, so bridge ids often use it.
   if (matches("antigravity") || matches("agy")) return "antigravity";
+  if (matches("grok")) return "grok";
   if (matches("openclaw")) return "claw";
   if (matches("hermes")) return "hermes";
   return null;
