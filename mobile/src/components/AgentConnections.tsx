@@ -240,7 +240,7 @@ function Card({
   );
 }
 
-function Credential({ label, value }: { label: string; value: string }) {
+export function Credential({ label, value }: { label: string; value: string }) {
   const { colors } = useAppTheme();
   const styles = useStyles();
   const copy = async () => {
@@ -864,6 +864,12 @@ export function AgentConnectionsList() {
                   onConfirm={() =>
                     pairingMutations.revoke.mutate(token.token, {
                       onError: (e) => toastErr("Revoke failed", e),
+                      // A rotated or already-revoked key: never look like a revoke.
+                      onSuccess: (r) => {
+                        if (r.alreadyRevoked) {
+                          toast("That key had already changed or been revoked — the list is refreshed; check it and revoke again if needed");
+                        }
+                      },
                     })
                   }
                 />

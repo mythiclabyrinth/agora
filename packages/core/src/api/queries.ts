@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { keys } from "./keys";
 import { memberRemovalPath, resolveMemberGroupId } from "./memberPaths";
 import { useApi } from "./context";
-import { ApiError } from "./client";
+import { ApiError, type ApiClient } from "./client";
 import { useLive } from "../state/live";
 import { useMessageDrafts, type DraftRow } from "../state/drafts";
 import {
@@ -57,6 +57,8 @@ import type {
   Message,
   MessageTemplate,
   PairingToken,
+  PairingRotation,
+  PairingRotateMode,
   PinnedMessage,
   Schedule,
   ScheduleChange,
@@ -1494,13 +1496,29 @@ export function useConnectionMutations() {
   };
 }
 
+/** True while any key rotation awaits the bridge (sent or saved). */
+export function pairingRotationInFlight(tokens: readonly PairingToken[] | undefined): boolean {
+  return (tokens ?? []).some(
+    (t) => t.rotation?.state === "sent" || t.rotation?.state === "saved",
+  );
+}
+
+/** Poll fast while a rotation is in flight so its outcome shows promptly. */
+export function pairingRefetchInterval(
+  tokens: readonly PairingToken[] | undefined,
+  poll: boolean,
+): number | false {
+  if (pairingRotationInFlight(tokens)) return 2000;
+  return poll ? 4000 : false;
+}
+
 export function usePairingTokens(enabled = true, poll = false) {
   const api = useApi();
   return useQuery({
     queryKey: keys.pairing,
     queryFn: async () =>
       (await api.get<{ tokens: PairingToken[] }>("/api/pairing")).tokens,
-    refetchInterval: poll ? 4000 : false,
+    refetchInterval: (query) => pairingRefetchInterval(query.state.data, poll),
     enabled,
   });
 }
@@ -1514,6 +1532,22 @@ export function useAgentSources(enabled = true, poll = false) {
     enabled,
     refetchInterval: poll ? 4000 : false,
   });
+}
+
+/** Revoke a pairing key. A 404 means no pairing holds that key any more
+    (revoked from another tab or device), so it counts as done: the caller
+    refetches the list instead of showing an error. */
+export async function revokePairing(
+  api: Pick<ApiClient, "delete">,
+  token: string,
+): Promise<{ ok: true; alreadyRevoked?: true }> {
+  try {
+    await api.delete(`/api/pairing/${encodeURIComponent(token)}`);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { ok: true, alreadyRevoked: true };
+    throw error;
+  }
 }
 
 export function usePairingMutations() {
@@ -1530,7 +1564,26 @@ export function usePairingMutations() {
       onSuccess: invalidate,
     }),
     revoke: useMutation({
-      mutationFn: (token: string) => api.delete(`/api/pairing/${encodeURIComponent(token)}`),
+      mutationFn: (token: string) => revokePairing(api, token),
+      onSuccess: invalidate,
+    }),
+    /** "auto" pushes a new key to the live bridge ({rotation}); "manual"
+        replaces the key now and returns it once ({token}). */
+    rotate: useMutation({
+      mutationFn: (v: { id: string; mode: PairingRotateMode }) =>
+        api.post<{ rotation: PairingRotation } | { token: string }>(
+          `/api/pairing/${encodeURIComponent(v.id)}/rotate`,
+          { mode: v.mode },
+        ),
+      onSuccess: invalidate,
+    }),
+    /** Abandon the in-flight rotation the admin saw (pairing id + rotation
+        id); the server refuses with 409 if a newer one replaced it. */
+    cancelRotation: useMutation({
+      mutationFn: (v: { id: string; rotationId: string }) =>
+        api.delete<{ ok: true }>(
+          `/api/pairing/${encodeURIComponent(v.id)}/rotate?rotation_id=${encodeURIComponent(v.rotationId)}`,
+        ),
       onSuccess: invalidate,
     }),
   };

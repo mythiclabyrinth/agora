@@ -9,6 +9,8 @@ import { useAgents, useForgetAgent, type AgentInfo } from "@agora/core";
 import { EmptyState } from "../../src/components/EmptyState";
 import { AgentAvatar } from "../../src/components/AgentAvatar";
 import { ArmedButton } from "../../src/components/ArmedButton";
+import { AgentAccessKey } from "../../src/components/AgentAccessKey";
+import { pairingIdFromSource } from "../../src/lib/keyRotation";
 import { toastErr } from "../../src/components/Toast";
 import { fmtTs } from "@agora/core";
 import { control, typography, weight, layout, radii, space } from "../../src/lib/theme";
@@ -70,7 +72,7 @@ export default function AgentsScreen() {
           description="Check your connection and try again."
           action={{ label: "Try again", onPress: () => void agents.refetch(), disabled: agents.isFetching }} /> : null}
         {(agents.data ?? []).map((a) => (
-          <AgentCard key={a.id} agent={a} onForget={() =>
+          <AgentCard key={a.id} agent={a} admin={admin} onForget={() =>
                   forget.mutate(a.id, {
                     onError: (e) => toastErr("Forget failed", e),
                   })
@@ -102,10 +104,11 @@ export default function AgentsScreen() {
   );
 }
 
-function AgentCard({ agent, onForget }: { agent: AgentInfo; onForget: () => void }) {
+function AgentCard({ agent, admin, onForget }: { agent: AgentInfo; admin: boolean; onForget: () => void }) {
   const { colors } = useAppTheme();
   const styles = useStyles();
   const [expanded, setExpanded] = useState(false);
+  const pairingId = admin ? pairingIdFromSource(agent.source) : null;
   return <View style={styles.card}>
     <View style={styles.row}>
       <AgentAvatar agentId={agent.id} size={44} />
@@ -131,6 +134,7 @@ function AgentCard({ agent, onForget }: { agent: AgentInfo; onForget: () => void
       <Text selectable style={styles.meta}>{agent.source}</Text>
       <Text style={styles.detailLabel}>AGENT ID</Text>
       <Text selectable style={styles.meta}>{agent.id}</Text>
+      {pairingId ? <AgentAccessKey agentId={agent.id} agentName={agent.name || agent.id} pairingId={pairingId} /> : null}
     </View> : null}
     {!agent.live ? <View style={styles.offlineActions}>
       <Text style={[styles.meta, styles.identity]}>Last seen {fmtTs(agent.last_seen)}</Text>

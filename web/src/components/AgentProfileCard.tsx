@@ -1,6 +1,7 @@
 /* Agent profile overlay: avatar + everything /api/agents knows about the
    agent. Instance admins can set spoken accent/voice for agents Agora owns
-   (pairing / dial-in). Pantheo agents show the voice their hello advertised. */
+   (pairing / dial-in). Pantheo agents show the voice their hello advertised.
+   Instance admins also get the pairing key's rotation controls. */
 
 import { useEffect, useState } from "react";
 import {
@@ -18,6 +19,8 @@ import { withToken } from "../lib/files";
 import { toast } from "../lib/toast";
 import { useAgentProfile } from "./MessageItem";
 import { useDialogFocus } from "../hooks/useDialogFocus";
+import { pairingIdFromSource } from "../lib/keyRotation";
+import { AgentAccessKey } from "./AgentAccessKey";
 
 function relTime(ts: number): string {
   const s = Math.max(0, Date.now() / 1000 - ts);
@@ -52,6 +55,7 @@ export function AgentProfileCard() {
   const a = agents.find(x => x.id === openId);
   if (!a) return null;
   const admin = !!me.data?.instance_admin;
+  const pairingId = pairingIdFromSource(a.source);
 
   return (
     <div className="conn-overlay" id="ago-profile-overlay"
@@ -82,6 +86,9 @@ export function AgentProfileCard() {
           <AgentUsageRows key={JSON.stringify([a.id, context?.channelId, context?.threadId])}
             agentId={a.id} live={a.live} context={context} />
           <AgentVoiceRows agentId={a.id} admin={admin} />
+          {admin && pairingId && (
+            <AgentAccessKey key={a.id} agentId={a.id} agentName={a.name || a.id} pairingId={pairingId} />
+          )}
         </div>
       </div>
     </div>

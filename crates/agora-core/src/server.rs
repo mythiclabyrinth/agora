@@ -30,7 +30,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::sync::oneshot;
 use tokio_util::io::ReaderStream;
 
-use crate::config::{Config, Connection, PairingToken};
+use crate::config::{Config, Connection, PairingToken, Rotation, RotationState};
 use crate::connections::ConnectionManager;
 use crate::hub::{normalize_thread_alias, AgentHandle, Hub};
 use crate::store::{new_token, now, NewAttachment};
@@ -827,6 +827,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/pairing", get(list_pairing).post(create_pairing))
         .route("/api/pairing/{token}", delete(revoke_pairing))
+        // Same segment name as the revoke route (matchit requires it); this
+        // one carries the non-secret pairing id, not the key.
+        .route(
+            "/api/pairing/{token}/rotate",
+            post(rotate_pairing).delete(cancel_pairing_rotation),
+        )
         .route("/api/push-tokens", post(register_push_token).delete(unregister_push_token))
         .route("/api/auth/config", get(auth_config))
         .route("/api/auth/google/start", get(google_start))
@@ -3549,11 +3555,18 @@ async fn get_agent_file(
 ) -> Result<Response, ApiError> {
     let token = bearer(&headers)
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Pairing token required"))?;
-    if state.config.valid_pairing_token(&token).is_none() {
+    let Some(pairing_id) = state.config.valid_pairing_id(&token) else {
         return Err(err(StatusCode::UNAUTHORIZED, "Invalid pairing token"));
-    }
+    };
     let agent_id = q.get("agent_id").map(String::as_str).unwrap_or_default();
-    if agent_id.is_empty() || !state.hub.pairing_token_owns_agent(&token, agent_id) {
+    // Ownership is per pairing record, so during a rotation either key may
+    // download for an agent live on the other — but the socket's own key
+    // must still be valid for that same record.
+    let owns = !agent_id.is_empty()
+        && state.hub.agent_pairing_conn(agent_id).is_some_and(|conn| {
+            state.config.valid_pairing_id(&conn.token).as_deref() == Some(pairing_id.as_str())
+        });
+    if !owns {
         return Err(err(StatusCode::FORBIDDEN, "Pairing token does not own this agent"));
     }
     let meta = state
@@ -4708,6 +4721,13 @@ async fn update_agent_dm_policy(State(state): State<AppState>, Path(agent_id): P
     Ok(Json(state.hub.store.agent_dm_policy(&agent_id)))
 }
 
+/// Agents that registered before sources carried the pairing id were
+/// recorded as `pairing:{name}`. Such a row belongs to a pairing only while
+/// no other pairing shares that name.
+fn unique_legacy_pairing_name<'a>(pairing: &'a PairingToken, all: &[PairingToken]) -> Option<&'a str> {
+    (all.iter().filter(|other| other.name == pairing.name).count() == 1).then_some(pairing.name.as_str())
+}
+
 async fn list_agent_sources(
     State(state): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
@@ -4750,13 +4770,7 @@ async fn list_agent_sources(
         .collect::<Vec<_>>();
     sources.extend(snapshot.pairing_tokens.iter().map(|pairing| {
         let source = format!("pairing:{}", pairing.id);
-        let unique_legacy_name = (snapshot
-            .pairing_tokens
-            .iter()
-            .filter(|other| other.name == pairing.name)
-            .count()
-            == 1)
-            .then_some(pairing.name.as_str());
+        let unique_legacy_name = unique_legacy_pairing_name(pairing, &snapshot.pairing_tokens);
         json!({
             "kind": "pairing",
             "id": pairing.id,
@@ -6593,12 +6607,89 @@ struct PairingAgentStatus<'a> {
     name: &'a str,
 }
 
+/// List row for one pairing key. Spelled out field by field (no flatten of
+/// `PairingToken`) so an in-flight `next_token` can never reach a response.
 #[derive(serde::Serialize)]
 struct PairingTokenStatus<'a> {
-    #[serde(flatten)]
-    token: &'a PairingToken,
+    id: &'a str,
+    token: &'a str,
+    name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'a str>,
+    created_at: f64,
     connected: bool,
     agents: Vec<PairingAgentStatus<'a>>,
+    rotation: Option<&'a Rotation>,
+    auto_rotate: AutoRotate,
+}
+
+/// Whether Agora can push a new key to this pairing's bridge itself.
+#[derive(serde::Serialize, Debug, Clone)]
+struct AutoRotate {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
+}
+
+const ROTATE_TOKEN_CAPABILITY: &str = "rotate_token";
+
+/// Auto rotation needs a *dedicated* key (exactly one agent has ever
+/// registered with it — the agents table is durable, so an offline sibling
+/// still counts) whose agent is live on the current key with a bridge that
+/// said it can save a new key. Anything else falls back to manual.
+fn auto_rotate_eligibility(
+    state: &AppState,
+    pairing: &PairingToken,
+    all: &[PairingToken],
+    known: &[Value],
+) -> AutoRotate {
+    let refuse = |reason: String, agent_id: Option<&str>| AutoRotate {
+        ok: false,
+        reason: Some(reason),
+        agent_id: agent_id.map(str::to_string),
+    };
+    // Same attribution as the agent sources list, legacy name rows included:
+    // a sibling recorded under the old `pairing:{name}` still shares the key.
+    let source = format!("pairing:{}", pairing.id);
+    let legacy = unique_legacy_pairing_name(pairing, all).map(|name| format!("pairing:{name}"));
+    let mut agents: Vec<&str> = known
+        .iter()
+        .filter(|a| {
+            let seen = a["source"].as_str();
+            seen == Some(source.as_str()) || (legacy.is_some() && seen == legacy.as_deref())
+        })
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    agents.sort_unstable();
+    agents.dedup();
+    let agent_id = match agents.as_slice() {
+        [] => return refuse("No agent has connected with this key yet — rotate manually".into(), None),
+        [one] => *one,
+        many => {
+            return refuse(
+                format!("Shared by {} agents — rotate manually and update every bridge", many.len()),
+                None,
+            )
+        }
+    };
+    let Some(conn) = state
+        .hub
+        .agent_pairing_conn(agent_id)
+        .filter(|conn| conn.token == pairing.token)
+    else {
+        return refuse("Agent is offline — rotate manually".into(), Some(agent_id));
+    };
+    if !conn.capabilities.iter().any(|c| c == ROTATE_TOKEN_CAPABILITY) {
+        return refuse(
+            "This bridge can't save a new key automatically (older version, or its key comes \
+             from --token or the process environment) — update it or rotate manually"
+                .into(),
+            Some(agent_id),
+        );
+    }
+    AutoRotate { ok: true, reason: None, agent_id: Some(agent_id.to_string()) }
 }
 
 async fn list_pairing(
@@ -6612,19 +6703,32 @@ async fn list_pairing(
     // just the token itself.
     let live = state.hub.pairing_status();
     let snapshot = state.config.snapshot();
+    let known = state.hub.store.known_agents();
     let tokens: Vec<PairingTokenStatus<'_>> = snapshot
         .pairing_tokens
         .iter()
         .map(|t| {
-            let agents = live.get(&t.token);
+            // Sockets on an in-flight next key belong to this row too.
+            let current = live.get(&t.token);
+            let next = t.next_token.as_ref().and_then(|next| live.get(next));
+            let mut agents: Vec<PairingAgentStatus<'_>> = current
+                .into_iter()
+                .chain(next)
+                .flatten()
+                .map(|(id, name)| PairingAgentStatus { id, name })
+                .collect();
+            agents.sort_by(|a, b| a.id.cmp(b.id));
+            agents.dedup_by(|a, b| a.id == b.id);
             PairingTokenStatus {
-                token: t,
-                connected: agents.is_some(),
-                agents: agents
-                    .into_iter()
-                    .flatten()
-                    .map(|(id, name)| PairingAgentStatus { id, name })
-                    .collect(),
+                id: &t.id,
+                token: &t.token,
+                name: &t.name,
+                kind: t.kind.as_deref(),
+                created_at: t.created_at,
+                connected: current.is_some() || next.is_some(),
+                agents,
+                rotation: t.rotation.as_ref(),
+                auto_rotate: auto_rotate_eligibility(&state, t, &snapshot.pairing_tokens, &known),
             }
         })
         .collect();
@@ -6663,6 +6767,7 @@ async fn create_pairing(
             name,
             kind,
             created_at: now(),
+            ..Default::default()
         })
     });
     Ok(Json(json!({"token": token})))
@@ -6676,9 +6781,349 @@ async fn revoke_pairing(
 ) -> Result<Json<Value>, ApiError> {
     let user = require_user(&state, &headers, &q)?;
     require_instance_admin(&user)?;
-    state.config.update(|c| c.pairing_tokens.retain(|t| t.token != token));
-    state.hub.close_pairing_conns(&token);
+    // Either key of a rotating pairing revokes it; sockets on both go. A
+    // key nothing accepts (e.g. one a rotation already retired, still in a
+    // stale list) is a 404, never a silent "ok".
+    let removed = state.config.transact(|data, persist| {
+        let mut keys = vec![token.clone()];
+        let before = data.pairing_tokens.len();
+        data.pairing_tokens.retain(|t| {
+            if !t.accepts(&token) {
+                return true;
+            }
+            keys.push(t.token.clone());
+            keys.extend(t.next_token.clone());
+            false
+        });
+        let removed = data.pairing_tokens.len() != before;
+        if removed {
+            persist(data);
+        }
+        for key in &keys {
+            state.hub.close_pairing_conns(key);
+        }
+        removed
+    });
+    if !removed {
+        return Err(err(StatusCode::NOT_FOUND, "That key is no longer valid — refresh and try again"));
+    }
     Ok(Json(json!({"ok": true})))
+}
+
+fn rotate_token_frame(rotation: &Rotation, next_token: &str) -> Value {
+    json!({
+        "type": "rotate_token",
+        "agent_id": rotation.agent_id,
+        "rotation_id": rotation.id,
+        "token": next_token,
+    })
+}
+
+fn unknown_pairing() -> ApiError {
+    err(StatusCode::NOT_FOUND, "Unknown pairing key")
+}
+
+/// `POST /api/pairing/{id}/rotate` with `{"mode": "auto" | "manual"}`.
+async fn rotate_pairing(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Json(payload): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let user = require_user(&state, &headers, &q)?;
+    require_instance_admin(&user)?;
+    match payload["mode"].as_str() {
+        Some("auto") => start_auto_rotation(&state, &id),
+        Some("manual") => manual_rotation(&state, &id),
+        _ => Err(err(StatusCode::BAD_REQUEST, "mode must be \"auto\" or \"manual\"")),
+    }
+}
+
+/// Persist the next key, then push it to the one eligible socket. Both
+/// happen under the config lock so a cancel/manual/revoke cannot slip in
+/// between and leave a bridge holding a key the server already dropped.
+fn start_auto_rotation(state: &AppState, id: &str) -> Result<Json<Value>, ApiError> {
+    start_auto_rotation_with(state, id, || {})
+}
+
+/// `before_commit` runs between the unlocked pre-check and the locked
+/// re-check; tests use it to change the world in that window.
+fn start_auto_rotation_with(
+    state: &AppState,
+    id: &str,
+    before_commit: impl FnOnce(),
+) -> Result<Json<Value>, ApiError> {
+    let snapshot = state.config.snapshot();
+    let pairing = snapshot
+        .pairing_tokens
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or_else(unknown_pairing)?;
+    if pairing.rotation_pending() {
+        return Err(err(StatusCode::CONFLICT, "A key rotation is already in progress"));
+    }
+    let known = state.hub.store.known_agents();
+    let eligibility = auto_rotate_eligibility(state, pairing, &snapshot.pairing_tokens, &known);
+    let (true, Some(agent_id)) = (eligibility.ok, eligibility.agent_id) else {
+        return Err(err(
+            StatusCode::CONFLICT,
+            eligibility.reason.as_deref().unwrap_or("This key can't be rotated automatically"),
+        ));
+    };
+    let checked_token = pairing.token.clone();
+    before_commit();
+    state.config.transact(|data, persist| {
+        let index = data
+            .pairing_tokens
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or_else(unknown_pairing)?;
+        let pairing = &data.pairing_tokens[index];
+        if pairing.token != checked_token {
+            return Err(err(StatusCode::CONFLICT, "The key changed meanwhile — try again"));
+        }
+        if pairing.rotation_pending() {
+            return Err(err(StatusCode::CONFLICT, "A key rotation is already in progress"));
+        }
+        // The pre-check ran unlocked: a sibling may have registered on this
+        // key, or the agent dropped, since. Sending the new key to one agent
+        // of a shared key would lock the others out at commit.
+        let known = state.hub.store.known_agents();
+        let recheck = auto_rotate_eligibility(state, pairing, &data.pairing_tokens, &known);
+        if !recheck.ok || recheck.agent_id.as_deref() != Some(agent_id.as_str()) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                recheck.reason.as_deref().unwrap_or("The agents on this key changed meanwhile — try again"),
+            ));
+        }
+        let pairing = &mut data.pairing_tokens[index];
+        let previous = (pairing.next_token.take(), pairing.rotation.take());
+        let next_token = new_token();
+        let at = now();
+        let rotation = Rotation {
+            id: new_token(),
+            agent_id,
+            state: RotationState::Sent,
+            error: None,
+            blocked_by: None,
+            started_at: at,
+            updated_at: at,
+        };
+        pairing.next_token = Some(next_token.clone());
+        pairing.rotation = Some(rotation.clone());
+        if !persist(data) {
+            if let Some(pairing) = data.pairing_tokens.iter_mut().find(|t| t.id == id) {
+                (pairing.next_token, pairing.rotation) = previous;
+            }
+            return Err(err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Couldn't save the new key, so nothing was sent — try again",
+            ));
+        }
+        // Not delivered (the agent dropped just now) is fine: the frame is
+        // re-sent when it registers on the current key again.
+        state.hub.send_to_pairing_agent(
+            &checked_token,
+            &rotation.agent_id,
+            rotate_token_frame(&rotation, &next_token),
+        );
+        tracing::info!(pairing_id = %id, agent_id = %rotation.agent_id, "pairing key rotation started");
+        Ok(Json(json!({"rotation": rotation})))
+    })
+}
+
+/// Replace the key now. Whoever holds the old (or a pending next) key is
+/// disconnected and must be given the new one by hand.
+fn manual_rotation(state: &AppState, id: &str) -> Result<Json<Value>, ApiError> {
+    state.config.transact(|data, persist| {
+        let pairing = data
+            .pairing_tokens
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(unknown_pairing)?;
+        let previous = pairing.clone();
+        let old = std::mem::replace(&mut pairing.token, new_token());
+        let next = pairing.next_token.take();
+        pairing.rotation = None;
+        let token = pairing.token.clone();
+        if !persist(data) {
+            if let Some(pairing) = data.pairing_tokens.iter_mut().find(|t| t.id == id) {
+                *pairing = previous;
+            }
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't save the new key — try again"));
+        }
+        state.hub.close_pairing_conns(&old);
+        if let Some(next) = next {
+            state.hub.close_pairing_conns(&next);
+        }
+        tracing::info!(pairing_id = %id, "pairing key rotated manually");
+        Ok(Json(json!({"token": token})))
+    })
+}
+
+/// `DELETE /api/pairing/{id}/rotate`: abandon an in-flight rotation. The
+/// current key keeps working; the next key stops (and its sockets close).
+async fn cancel_pairing_rotation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let user = require_user(&state, &headers, &q)?;
+    require_instance_admin(&user)?;
+    state.config.transact(|data, persist| {
+        let pairing = data
+            .pairing_tokens
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(unknown_pairing)?;
+        // The admin cancels the rotation they saw. If it already committed,
+        // failed or was replaced, say so: a silent "ok" would claim the old
+        // key still works, and a newer rotation (whose key a bridge may
+        // already hold) must not be dropped by a stale click.
+        if let Some(wanted) = q.get("rotation_id") {
+            if pairing.rotation.as_ref().map(|r| r.id.as_str()) != Some(wanted.as_str()) {
+                return Err(err(StatusCode::CONFLICT, "That rotation already finished or was replaced — refresh and check again"));
+            }
+        }
+        if pairing.rotation.is_none() && pairing.next_token.is_none() {
+            return Ok(Json(json!({"ok": true})));
+        }
+        let previous = (pairing.next_token.take(), pairing.rotation.take());
+        if !persist(data) {
+            if let Some(pairing) = data.pairing_tokens.iter_mut().find(|t| t.id == id) {
+                (pairing.next_token, pairing.rotation) = previous;
+            }
+            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't cancel the rotation — try again"));
+        }
+        if let Some(next) = previous.0 {
+            state.hub.close_pairing_conns(&next);
+        }
+        tracing::info!(pairing_id = %id, "pairing key rotation cancelled");
+        Ok(Json(json!({"ok": true})))
+    })
+}
+
+/// `rotate_token_result` from the bridge, on the socket the key was sent
+/// to. Stale rotation ids, other sockets and out-of-order replies are
+/// ignored.
+fn handle_rotate_token_result(
+    state: &AppState,
+    pairing_id: &str,
+    socket_token: &str,
+    conn_id: u64,
+    frame: &Value,
+) {
+    let Some(rotation_id) = frame["rotation_id"].as_str() else { return };
+    state.config.transact(|data, persist| {
+        let Some(pairing) = data.pairing_tokens.iter_mut().find(|t| t.id == pairing_id) else {
+            return;
+        };
+        if pairing.token != socket_token {
+            return;
+        }
+        let Some(rotation) = pairing.rotation.as_mut() else { return };
+        if rotation.id != rotation_id
+            || !matches!(rotation.state, RotationState::Sent | RotationState::Saved)
+        {
+            return;
+        }
+        if state.hub.agent_pairing_conn(&rotation.agent_id).map(|c| c.conn_id) != Some(conn_id) {
+            return;
+        }
+        match (frame["ok"].as_bool(), frame["stage"].as_str()) {
+            (Some(true), Some("saved")) => {
+                rotation.state = RotationState::Saved;
+                rotation.error = None;
+            }
+            // Only a reply to a key that was never saved may fail it: once
+            // the bridge has said "saved" it may already hold the new key.
+            (Some(false), Some("before_write")) if rotation.state == RotationState::Sent => {
+                // Redact both keys from the whole text first: a key cut by
+                // the length cap would no longer match and leak a prefix.
+                let mut error = frame["error"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or("The bridge couldn't save the new key")
+                    .to_string();
+                for key in [pairing.next_token.as_deref(), Some(pairing.token.as_str())].into_iter().flatten() {
+                    if !key.is_empty() {
+                        error = error.replace(key, "[key]");
+                    }
+                }
+                let error: String = error.chars().take(300).collect();
+                rotation.state = RotationState::Failed;
+                rotation.error = Some(error);
+                pairing.next_token = None;
+            }
+            _ => return,
+        }
+        rotation.updated_at = now();
+        tracing::info!(pairing_id = %pairing_id, state = ?rotation.state, "pairing key rotation reply");
+        persist(data);
+    });
+}
+
+/// After a dial-in agent registers: commit a rotation when the expected
+/// agent arrives on the next key, or re-send the same frame when it comes
+/// back on the old key while the rotation is still pending (the first
+/// frame may have been lost with a dropped socket).
+fn on_pairing_agent_registered(state: &AppState, pairing_id: &str, socket_token: &str, agent_id: &str) {
+    state.config.transact(|data, persist| {
+        let Some(pairing) = data.pairing_tokens.iter_mut().find(|t| t.id == pairing_id) else {
+            return;
+        };
+        if !pairing.rotation_pending() {
+            return;
+        }
+        let Some(rotation) = pairing.rotation.clone() else { return };
+        if rotation.agent_id != agent_id {
+            // Another agent on the OLD key while a rotation is pending: the
+            // key is shared, and the commit would cut that agent off. (One
+            // that arrives on the next key already has it, e.g. bridges that
+            // share a key file, and loses nothing at commit.)
+            if pairing.token == socket_token && sibling_joined_rotation(pairing, agent_id) {
+                tracing::info!(pairing_id = %pairing_id, "pairing key rotation on hold: key is shared");
+                persist(data);
+            }
+            return;
+        }
+        let Some(next) = pairing.next_token.clone() else { return };
+        if rotation.blocked_by.is_some() {
+            // On hold: both keys work; the admin finishes it manually.
+            return;
+        }
+        if next == socket_token {
+            let old = std::mem::replace(&mut pairing.token, next);
+            pairing.next_token = None;
+            pairing.rotation = None;
+            // Even if this write fails the commit stands in memory; on a
+            // restart both keys come back valid and the next reconnect on
+            // the new key commits again.
+            persist(data);
+            state.hub.close_pairing_conns_gracefully(&old);
+            tracing::info!(pairing_id = %pairing_id, agent_id = %agent_id, "pairing key rotation committed");
+        } else if pairing.token == socket_token {
+            state.hub.send_to_pairing_agent(socket_token, agent_id, rotate_token_frame(&rotation, &next));
+        }
+    });
+}
+
+/// A second agent registered during a pending rotation: the key is shared
+/// after all. Neither failing (the expected bridge may already hold only the
+/// new key, even in "sent") nor committing (that would cut the sibling off)
+/// is safe, so the rotation goes on hold with both keys valid until the
+/// admin cancels or rotates manually.
+fn sibling_joined_rotation(pairing: &mut PairingToken, agent_id: &str) -> bool {
+    let Some(rotation) = pairing.rotation.as_mut() else { return false };
+    if rotation.blocked_by.is_some() {
+        return false;
+    }
+    rotation.blocked_by = Some(agent_id.to_string());
+    rotation.updated_at = now();
+    true
 }
 
 // ----------------------------------------------------------- push tokens
@@ -7072,9 +7517,11 @@ async fn pump_ws_writer(
             .await
             .is_err()
         {
-            break;
+            return;
         }
     }
+    // Every sender is gone: the socket is closing on our side.
+    let _ = sink.close().await;
 }
 
 async fn ui_ws(
@@ -7163,16 +7610,36 @@ async fn handle_agent_socket(
     };
     let mut registered = false;
     let mut writer = tokio::spawn(pump_ws_writer(sink, rx));
+    let mut writer_done = false;
+    let mut notified = false;
     loop {
         tokio::select! {
-            _ = close.notified() => break,
+            _ = close.notified() => { notified = true; break }
             // Writer stopped (send failed / channel closed): tear the reader down.
-            _ = &mut writer => break,
+            _ = &mut writer => {
+                writer_done = true;
+                break;
+            }
             incoming = stream.next() => {
                 match incoming {
                     Some(Ok(WsMessage::Text(text))) => {
                         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
-                        if frame["type"] == "hello" {
+                        if frame["type"] == "rotate_token_result" {
+                            handle_rotate_token_result(&state, &source_id, &token, conn_id, &frame);
+                            // The ack is an ordering marker (everything sent before
+                            // `saved` was handled), so it goes out even when the
+                            // saved reply itself was rejected as stale or foreign.
+                            if let Some(ack) = rotate_token_ack(&frame) {
+                                let _ = tx.send(ack);
+                            }
+                        } else if frame["type"] == "hello" {
+                            let capabilities = frame["capabilities"]
+                                .as_array()
+                                .map(|caps| {
+                                    caps.iter().filter_map(Value::as_str).map(str::to_string).collect()
+                                })
+                                .unwrap_or_default();
+                            state.hub.set_pairing_conn_capabilities(conn_id, capabilities);
                             for a in frame["agents"].as_array().cloned().unwrap_or_default() {
                                 let Some(id) = a["id"].as_str() else { continue };
                                 let avatar_v = store_dial_in_avatar(&state, id, &a["avatar"]);
@@ -7194,6 +7661,7 @@ async fn handle_agent_socket(
                                 {
                                     state.hub.store.update_agent_tts(id, &accent, &openai, &groq);
                                 }
+                                on_pairing_agent_registered(&state, &source_id, &token, id);
                                 registered = true;
                             }
                         } else if registered {
@@ -7218,8 +7686,35 @@ async fn handle_agent_socket(
             }
         }
     }
-    writer.abort();
+    // Unregistering drops the hub's senders; with ours gone too the writer
+    // flushes what is already queued (e.g. a reply a running turn waits for
+    // when a rotation commit closes the old-key socket), sends a close and
+    // ends. This applies to every exit that wasn't a revoke-style close
+    // (including ordinary peer disconnects, where the writer normally fails
+    // at once); a peer that stops reading only gets a short grace. A revoke,
+    // manual rotation or cancel cuts the dead key off without a flush.
+    let flush = !notified || state.hub.pairing_conn_graceful(conn_id);
     state.hub.unregister_connection(conn_id);
+    drop(tx);
+    if !writer_done
+        && (!flush
+            || tokio::time::timeout(AGENT_SOCKET_FLUSH_GRACE, &mut writer).await.is_err())
+    {
+        writer.abort();
+    }
+}
+
+/// How long a closing dial-in socket may spend flushing queued frames.
+const AGENT_SOCKET_FLUSH_GRACE: Duration = Duration::from_secs(5);
+
+/// The answer to a bridge's `rotate_token_result` `saved`. Frames on one
+/// socket are handled in order, so by now everything the bridge sent before
+/// `saved` has been handled; the bridge waits for this before dialing in on
+/// the new key, so the move can't drop a frame still in flight on the old one.
+fn rotate_token_ack(frame: &Value) -> Option<Value> {
+    let rotation_id = frame["rotation_id"].as_str()?;
+    (frame["ok"].as_bool() == Some(true) && frame["stage"] == "saved")
+        .then(|| json!({"type": "rotate_token_ack", "rotation_id": rotation_id}))
 }
 
 #[cfg(test)]
@@ -9309,11 +9804,11 @@ mod tests {
         state.config.update(|config| {
             config.pairing_tokens.push(PairingToken {
                 id: "pair-a".into(),
-                token: "token-a".into(), name: "duplicate".into(), kind: None, created_at: now(),
+                token: "token-a".into(), name: "duplicate".into(), kind: None, created_at: now(), ..Default::default()
             });
             config.pairing_tokens.push(PairingToken {
                 id: "pair-b".into(),
-                token: "token-b".into(), name: "duplicate".into(), kind: None, created_at: now(),
+                token: "token-b".into(), name: "duplicate".into(), kind: None, created_at: now(), ..Default::default()
             });
         });
         let group = state.hub.store.create_group("Media", "", None);
@@ -9915,14 +10410,14 @@ mod tests {
                 token: "tok-a".into(),
                 name: "duplicate".into(),
                 kind: Some("codex".into()),
-                created_at: 123.0,
+                created_at: 123.0, ..Default::default()
             });
             c.pairing_tokens.push(PairingToken {
                 id: "pair-b".into(),
                 token: "tok-b".into(),
                 name: "duplicate".into(),
                 kind: None,
-                created_at: 456.0,
+                created_at: 456.0, ..Default::default()
             });
         });
         let headers = session_headers(&state, "boss");
@@ -9942,6 +10437,11 @@ mod tests {
                 "created_at": 123.0,
                 "connected": false,
                 "agents": [],
+                "rotation": null,
+                "auto_rotate": {
+                    "ok": false,
+                    "reason": "No agent has connected with this key yet — rotate manually",
+                },
             })
         );
 
@@ -10011,8 +10511,8 @@ mod tests {
         state.hub.store.create_user("ana","Ana",None,"member").unwrap();
         state.config.update(|c| {
             c.connections.push(Connection{name:"Home".into(),url:"wss://example.test/agora/connect".into(),token:"remote".into(),enabled:true});
-            c.pairing_tokens.push(PairingToken{id:"pair-a".into(),token:"secret-a".into(),name:"duplicate".into(),kind:None,created_at:1.0});
-            c.pairing_tokens.push(PairingToken{id:"pair-b".into(),token:"secret-b".into(),name:"duplicate".into(),kind:None,created_at:2.0});
+            c.pairing_tokens.push(PairingToken{id:"pair-a".into(),token:"secret-a".into(),name:"duplicate".into(),kind:None,created_at:1.0,..Default::default()});
+            c.pairing_tokens.push(PairingToken{id:"pair-b".into(),token:"secret-b".into(),name:"duplicate".into(),kind:None,created_at:2.0,..Default::default()});
         });
         state.hub.store.upsert_agent("research","Research","Home",false,false,0);
         state.hub.store.upsert_agent("codex","Codex","pairing:pair-a",false,false,0);
@@ -10110,7 +10610,7 @@ mod tests {
                 token: "socket-token".into(),
                 name: "socket-test".into(),
                 kind: None,
-                created_at: 123.0,
+                created_at: 123.0, ..Default::default()
             });
         });
 
@@ -13127,5 +13627,575 @@ mod tests {
         assert!((seconds(&crate::jarvis::mock_speech_wav(&"x".repeat(600))) - 8.0).abs() < 0.01);
         assert!(crate::jarvis::mock_transcript(200).is_none());
         assert!(crate::jarvis::mock_transcript(8_000).is_some());
+    }
+
+    // ------------------------------------------------- pairing key rotation
+
+    const ROT_PAIRING: &str = "pair-rot";
+    const ROT_OLD: &str = "old-key";
+
+    fn rotation_state() -> (AppState, tempfile::TempDir) {
+        let (state, dir) = test_state();
+        state.hub.store.create_user("boss", "Boss", None, "admin").unwrap();
+        state.hub.store.create_user("ana", "Ana", None, "member").unwrap();
+        state.config.update(|c| {
+            c.pairing_tokens.push(PairingToken {
+                id: ROT_PAIRING.into(),
+                token: ROT_OLD.into(),
+                name: "claude".into(),
+                kind: Some("claude".into()),
+                created_at: 1.0,
+                ..Default::default()
+            });
+        });
+        (state, dir)
+    }
+
+    struct FakeBridge {
+        conn_id: u64,
+        close: Arc<tokio::sync::Notify>,
+        rx: UnboundedReceiver<Value>,
+    }
+
+    /// Mirrors handle_agent_socket's upgrade + hello path without a socket.
+    fn fake_bridge(state: &AppState, token: &str, agent_id: &str, caps: &[&str]) -> FakeBridge {
+        let pairing_id = state.config.valid_pairing_id(token).expect("key should authenticate");
+        let conn_id = state.hub.next_conn_id();
+        let close = register_pairing_socket(state, conn_id, token).expect("socket should register");
+        state
+            .hub
+            .set_pairing_conn_capabilities(conn_id, caps.iter().map(|c| c.to_string()).collect());
+        let (tx, rx) = unbounded_channel();
+        state.hub.register_agent(AgentHandle {
+            agent_id: agent_id.into(), agent_name: agent_id.into(), requires_mention: false,
+            bot_loop_limit: None, wants_context_feed: false, schedules: false,
+            has_avatar: false, avatar_v: 0, source: format!("pairing:{pairing_id}"), conn_id, tx,
+        });
+        on_pairing_agent_registered(state, &pairing_id, token, agent_id);
+        FakeBridge { conn_id, close, rx }
+    }
+
+    fn rotate_frames(rx: &mut UnboundedReceiver<Value>) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if frame["type"] == "rotate_token" {
+                out.push(frame);
+            }
+        }
+        out
+    }
+
+    async fn closed(close: &tokio::sync::Notify) -> bool {
+        tokio::time::timeout(Duration::from_millis(20), close.notified()).await.is_ok()
+    }
+
+    async fn rotate(state: &AppState, user: &str, mode: &str) -> Result<Value, ApiError> {
+        rotate_pairing(
+            State(state.clone()), Path(ROT_PAIRING.into()), Query(HashMap::new()),
+            session_headers(state, user), Json(json!({"mode": mode})),
+        ).await.map(|j| j.0)
+    }
+
+    async fn cancel_rotation(state: &AppState, user: &str) -> Result<Value, ApiError> {
+        cancel_pairing_rotation(
+            State(state.clone()), Path(ROT_PAIRING.into()), Query(HashMap::new()),
+            session_headers(state, user),
+        ).await.map(|j| j.0)
+    }
+
+    fn rot_pairing(state: &AppState) -> PairingToken {
+        state.config.snapshot().pairing_tokens.into_iter().find(|t| t.id == ROT_PAIRING).unwrap()
+    }
+
+    fn result_frame(rotation_id: &str, ok: bool, stage: &str) -> Value {
+        json!({"type": "rotate_token_result", "rotation_id": rotation_id, "ok": ok, "stage": stage,
+               "error": if ok { Value::Null } else { json!("disk is read-only") }})
+    }
+
+    #[tokio::test]
+    async fn rotation_keys_both_authenticate_survive_restart_and_never_list_next_token() {
+        let (state, dir) = rotation_state();
+        let mut bridge = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        let started = rotate(&state, "boss", "auto").await.unwrap();
+        assert_eq!(started["rotation"]["state"], "sent");
+        let next = rot_pairing(&state).next_token.expect("next key persisted");
+        assert_eq!(rotate_frames(&mut bridge.rx).len(), 1);
+
+        assert_eq!(state.config.valid_pairing_id(ROT_OLD).as_deref(), Some(ROT_PAIRING));
+        assert_eq!(state.config.valid_pairing_id(&next).as_deref(), Some(ROT_PAIRING));
+        assert!(state.config.valid_pairing_token(&next).is_some());
+        assert!(state.config.valid_pairing_id("").is_none());
+
+        let listed = list_pairing(State(state.clone()), Query(HashMap::new()), session_headers(&state, "boss"))
+            .await.unwrap().0;
+        let text = listed.to_string();
+        assert!(!text.contains(&next), "next key leaked into the list");
+        assert!(!text.contains("next_token"));
+        assert_eq!(listed["tokens"][0]["rotation"]["state"], "sent");
+        assert_eq!(listed["tokens"][0]["rotation"]["agent_id"], "bot");
+        assert_eq!(listed["tokens"][0]["auto_rotate"]["ok"], true);
+        assert_eq!(listed["tokens"][0]["auto_rotate"]["agent_id"], "bot");
+        assert_eq!(listed["tokens"][0]["connected"], true);
+
+        // The agent is live on the old key; a download with the new key is
+        // still the same pairing, so it owns the agent.
+        let group = state.hub.store.create_group("Media", "", None);
+        let group_id = group["id"].as_str().unwrap();
+        let channel = state.hub.store.create_channel(group_id, "files", "");
+        state.hub.store.add_member(group_id, "agent", "bot", "member", None);
+        let message = state.hub.store.add_message(
+            channel["id"].as_str().unwrap(), "clip", "user", "ana", None, None,
+            &[NewAttachment { filename: "a.bin".into(), mime: "application/octet-stream".into(), data: b"x".to_vec() }],
+        );
+        let file_id = message["attachments"][0]["id"].as_str().unwrap().to_string();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", format!("Bearer {next}").parse().unwrap());
+        let download = get_agent_file(
+            State(state.clone()), Path(file_id), Query(HashMap::from([("agent_id".into(), "bot".into())])), headers,
+        ).await.unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+
+        // Restart mid-rotation: both keys come back from config.json.
+        let reloaded = Config::load(dir.path()).unwrap();
+        assert_eq!(reloaded.valid_pairing_id(ROT_OLD).as_deref(), Some(ROT_PAIRING));
+        assert_eq!(reloaded.valid_pairing_id(&next).as_deref(), Some(ROT_PAIRING));
+        let restored = reloaded.snapshot().pairing_tokens[0].rotation.clone().unwrap();
+        assert_eq!(restored.state, RotationState::Sent);
+        assert_eq!(restored.id, started["rotation"]["id"].as_str().unwrap());
+        let _ = bridge.conn_id;
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_is_refused_for_shared_offline_and_incapable_bridges() {
+        let (state, _dir) = rotation_state();
+        let reason = |e: ApiError| { assert_eq!(e.0, StatusCode::CONFLICT); e.1.0["detail"].as_str().unwrap_or_default().to_string() };
+
+        let none = rotate(&state, "boss", "auto").await.unwrap_err();
+        assert!(reason(none).contains("No agent"));
+
+        // Offline: the agent is remembered but not connected.
+        state.hub.store.upsert_agent("bot", "Bot", &format!("pairing:{ROT_PAIRING}"), false, false, 0);
+        assert!(reason(rotate(&state, "boss", "auto").await.unwrap_err()).contains("offline"));
+
+        // Live, but the bridge didn't advertise the capability.
+        let plain = fake_bridge(&state, ROT_OLD, "bot", &[]);
+        assert!(reason(rotate(&state, "boss", "auto").await.unwrap_err()).contains("can't save a new key"));
+        state.hub.unregister_connection(plain.conn_id);
+
+        // Shared: a second (offline) agent once used this key.
+        let _capable = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        state.hub.store.upsert_agent("sibling", "Sibling", &format!("pairing:{ROT_PAIRING}"), false, false, 0);
+        assert!(reason(rotate(&state, "boss", "auto").await.unwrap_err()).contains("Shared by 2 agents"));
+        let listed = list_pairing(State(state.clone()), Query(HashMap::new()), session_headers(&state, "boss"))
+            .await.unwrap().0;
+        assert_eq!(listed["tokens"][0]["auto_rotate"]["ok"], false);
+        assert!(listed["tokens"][0]["auto_rotate"]["reason"].as_str().unwrap().contains("Shared"));
+        assert!(rot_pairing(&state).next_token.is_none() && rot_pairing(&state).rotation.is_none());
+
+        // Members can't list, rotate or cancel.
+        for result in [
+            rotate(&state, "ana", "auto").await.map(|_| ()),
+            rotate(&state, "ana", "manual").await.map(|_| ()),
+            cancel_rotation(&state, "ana").await.map(|_| ()),
+            list_pairing(State(state.clone()), Query(HashMap::new()), session_headers(&state, "ana")).await.map(|_| ()),
+        ] {
+            assert_eq!(result.unwrap_err().0, StatusCode::FORBIDDEN);
+        }
+        assert_eq!(rotate(&state, "boss", "bogus").await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let missing = rotate_pairing(
+            State(state.clone()), Path("nope".into()), Query(HashMap::new()),
+            session_headers(&state, "boss"), Json(json!({"mode": "manual"})),
+        ).await.unwrap_err();
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_persists_first_and_sends_only_to_the_expected_socket() {
+        let (state, dir) = rotation_state();
+        let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        // Another pairing's agent and a bare socket on the same key.
+        state.config.update(|c| c.pairing_tokens.push(PairingToken {
+            id: "pair-other".into(), token: "other-key".into(), name: "other".into(), created_at: 2.0, ..Default::default()
+        }));
+        let mut other = fake_bridge(&state, "other-key", "other", &["rotate_token"]);
+        let bare = state.hub.next_conn_id();
+        register_pairing_socket(&state, bare, ROT_OLD).unwrap();
+
+        let started = rotate(&state, "boss", "auto").await.unwrap();
+        let rotation_id = started["rotation"]["id"].as_str().unwrap().to_string();
+        let on_disk = Config::load(dir.path()).unwrap().snapshot();
+        let persisted = on_disk.pairing_tokens.iter().find(|t| t.id == ROT_PAIRING).unwrap();
+        let next = persisted.next_token.clone().expect("next key on disk before send");
+        assert_eq!(persisted.rotation.as_ref().unwrap().id, rotation_id);
+
+        let frames = rotate_frames(&mut bot.rx);
+        assert_eq!(frames, vec![json!({
+            "type": "rotate_token", "agent_id": "bot", "rotation_id": rotation_id, "token": next,
+        })]);
+        assert!(rotate_frames(&mut other.rx).is_empty());
+
+        // A second start while pending is refused and changes nothing.
+        assert_eq!(rotate(&state, "boss", "auto").await.unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(rot_pairing(&state).next_token.as_deref(), Some(next.as_str()));
+    }
+
+    #[tokio::test]
+    async fn rotation_results_fail_or_save_and_ignore_stale_or_foreign_replies() {
+        let (state, _dir) = rotation_state();
+        let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        let started = rotate(&state, "boss", "auto").await.unwrap();
+        let rid = started["rotation"]["id"].as_str().unwrap().to_string();
+        let next = rot_pairing(&state).next_token.unwrap();
+        rotate_frames(&mut bot.rx);
+
+        // Stale id, wrong conn and unknown stage are all ignored.
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame("old-rotation", false, "before_write"));
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id + 999, &result_frame(&rid, false, "before_write"));
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, false, "after_write"));
+        assert_eq!(rot_pairing(&state).rotation.unwrap().state, RotationState::Sent);
+        assert!(rot_pairing(&state).next_token.is_some());
+
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, false, "before_write"));
+        let failed = rot_pairing(&state);
+        assert_eq!(failed.rotation.as_ref().unwrap().state, RotationState::Failed);
+        assert_eq!(failed.rotation.as_ref().unwrap().error.as_deref(), Some("disk is read-only"));
+        assert!(failed.next_token.is_none());
+        assert!(state.config.valid_pairing_id(ROT_OLD).is_some());
+        assert!(state.config.valid_pairing_id(&next).is_none());
+
+        // A failed rotation may be replaced; a "saved" reply keeps both keys.
+        let again = rotate(&state, "boss", "auto").await.unwrap();
+        let rid2 = again["rotation"]["id"].as_str().unwrap().to_string();
+        assert_ne!(rid, rid2);
+        let next2 = rot_pairing(&state).next_token.unwrap();
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid2, true, "saved"));
+        assert_eq!(rot_pairing(&state).rotation.unwrap().state, RotationState::Saved);
+        assert!(state.config.valid_pairing_id(ROT_OLD).is_some());
+        assert!(state.config.valid_pairing_id(&next2).is_some());
+        // Once saved, a late failure can't drop the key the bridge holds.
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid2, false, "before_write"));
+        assert_eq!(rot_pairing(&state).rotation.unwrap().state, RotationState::Saved);
+        assert!(state.config.valid_pairing_id(&next2).is_some());
+    }
+
+    #[tokio::test]
+    async fn rotation_commits_on_next_key_and_resends_on_old_key() {
+        let (state, _dir) = rotation_state();
+        let mut first = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        let started = rotate(&state, "boss", "auto").await.unwrap();
+        let rid = started["rotation"]["id"].as_str().unwrap().to_string();
+        let next = rot_pairing(&state).next_token.unwrap();
+        let sent = rotate_frames(&mut first.rx);
+
+        // The socket dropped before the frame landed; the agent comes back
+        // on the old key and gets the very same frame again.
+        state.hub.unregister_connection(first.conn_id);
+        let mut again = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        assert_eq!(rotate_frames(&mut again.rx), sent);
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, again.conn_id, &result_frame(&rid, true, "saved"));
+
+        // A different agent on the next key does not commit.
+        let _stranger = fake_bridge(&state, &next, "stranger", &[]);
+        assert!(rot_pairing(&state).rotation.is_some());
+
+        let _fresh = fake_bridge(&state, &next, "bot", &["rotate_token"]);
+        // The handover is expected: the old-key socket is not told its id
+        // was claimed by another connection.
+        while let Ok(frame) = again.rx.try_recv() {
+            assert_ne!(frame["type"], "error", "handover sent a displacement error: {frame}");
+        }
+        let committed = rot_pairing(&state);
+        assert_eq!(committed.token, next);
+        assert!(committed.next_token.is_none() && committed.rotation.is_none());
+        assert!(closed(&again.close).await, "old-key socket should close on commit");
+        assert!(state.config.valid_pairing_id(ROT_OLD).is_none());
+        assert!(state.config.valid_pairing_id(&next).is_some());
+        // A late reply for the finished rotation is ignored.
+        handle_rotate_token_result(&state, ROT_PAIRING, &next, again.conn_id, &result_frame(&rid, false, "before_write"));
+        assert_eq!(rot_pairing(&state).token, next);
+    }
+
+    #[tokio::test]
+    async fn stale_cancel_unknown_revoke_and_cut_key_errors_are_refused_or_redacted() {
+        let (state, _dir) = rotation_state();
+        let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        let first = rotate(&state, "boss", "auto").await.unwrap();
+        let rid1 = first["rotation"]["id"].as_str().unwrap().to_string();
+        let next = rot_pairing(&state).next_token.unwrap();
+        rotate_frames(&mut bot.rx);
+
+        // A key cut by the 300-char cap is still redacted (whole-text first).
+        let error = format!("{}{}{}", "x".repeat(290), next, ROT_OLD);
+        handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &json!({
+            "type": "rotate_token_result", "rotation_id": rid1, "ok": false,
+            "stage": "before_write", "error": error}));
+        let stored = rot_pairing(&state).rotation.unwrap().error.unwrap();
+        assert!(!stored.contains(&next[..6]), "no prefix of the next key may survive");
+        assert!(stored.chars().count() <= 300);
+
+        // Cancel names the rotation the admin saw; a newer one is not dropped.
+        let second = rotate(&state, "boss", "auto").await.unwrap();
+        let rid2 = second["rotation"]["id"].as_str().unwrap().to_string();
+        let stale = cancel_pairing_rotation(
+            State(state.clone()), Path(ROT_PAIRING.into()),
+            Query(HashMap::from([("rotation_id".to_string(), rid1.clone())])),
+            session_headers(&state, "boss"),
+        ).await;
+        assert_eq!(stale.unwrap_err().0, StatusCode::CONFLICT);
+        assert!(rot_pairing(&state).next_token.is_some());
+        cancel_pairing_rotation(
+            State(state.clone()), Path(ROT_PAIRING.into()),
+            Query(HashMap::from([("rotation_id".to_string(), rid2)])),
+            session_headers(&state, "boss"),
+        ).await.unwrap();
+        assert!(rot_pairing(&state).next_token.is_none());
+        // Cancelling a rotation that is already gone is a 409, not "ok".
+        let finished = cancel_pairing_rotation(
+            State(state.clone()), Path(ROT_PAIRING.into()),
+            Query(HashMap::from([("rotation_id".to_string(), rid1.clone())])),
+            session_headers(&state, "boss"),
+        ).await;
+        assert_eq!(finished.unwrap_err().0, StatusCode::CONFLICT);
+
+        // Revoking a key nothing accepts any more is a 404, not a silent ok.
+        let gone = revoke_pairing(State(state.clone()), Path(next.clone()), Query(HashMap::new()),
+            session_headers(&state, "boss")).await;
+        assert_eq!(gone.unwrap_err().0, StatusCode::NOT_FOUND);
+        assert_eq!(state.config.snapshot().pairing_tokens.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_sibling_joining_mid_rotation_puts_it_on_hold_with_both_keys_valid() {
+        for saved in [false, true] {
+            let (state, _dir) = rotation_state();
+            let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+            let started = rotate(&state, "boss", "auto").await.unwrap();
+            let rid = started["rotation"]["id"].as_str().unwrap().to_string();
+            let next = rot_pairing(&state).next_token.unwrap();
+            rotate_frames(&mut bot.rx);
+            if saved {
+                handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, true, "saved"));
+            }
+            let helper = fake_bridge(&state, ROT_OLD, "helper", &[]);
+            let held = rot_pairing(&state).rotation.unwrap();
+            assert_eq!(held.blocked_by.as_deref(), Some("helper"));
+            // A repeated "saved" (resend) does not clear the hold.
+            handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, true, "saved"));
+            assert_eq!(rot_pairing(&state).rotation.unwrap().blocked_by.as_deref(), Some("helper"));
+            // The expected bridge reconnecting on the new key does not commit.
+            let _bot_new = fake_bridge(&state, &next, "bot", &["rotate_token"]);
+            let after = rot_pairing(&state);
+            assert_eq!(after.token, ROT_OLD);
+            assert!(after.rotation.is_some());
+            assert!(state.config.valid_pairing_id(ROT_OLD).is_some());
+            assert!(state.config.valid_pairing_id(&next).is_some());
+            assert!(!closed(&helper.close).await, "the sibling keeps its connection");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_manual_and_revoke_during_rotation_cover_both_keys() {
+        // Cancel: next key stops working, its sockets close, old key stays.
+        let (state, _dir) = rotation_state();
+        let old_socket = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        rotate(&state, "boss", "auto").await.unwrap();
+        let next = rot_pairing(&state).next_token.unwrap();
+        let on_next = fake_bridge(&state, &next, "stranger", &[]);
+        assert_eq!(cancel_rotation(&state, "boss").await.unwrap(), json!({"ok": true}));
+        assert!(rot_pairing(&state).rotation.is_none() && rot_pairing(&state).next_token.is_none());
+        assert!(state.config.valid_pairing_id(&next).is_none());
+        assert!(state.config.valid_pairing_id(ROT_OLD).is_some());
+        assert!(closed(&on_next.close).await);
+        assert!(!closed(&old_socket.close).await);
+        assert_eq!(cancel_rotation(&state, "boss").await.unwrap(), json!({"ok": true}));
+
+        // Manual during a rotation: a fresh key, both old keys closed.
+        state.hub.unregister_connection(on_next.conn_id);
+        state.hub.store.remove_agent("stranger");
+        rotate(&state, "boss", "auto").await.unwrap();
+        let next = rot_pairing(&state).next_token.unwrap();
+        let on_next = fake_bridge(&state, &next, "stranger", &[]);
+        let manual = rotate(&state, "boss", "manual").await.unwrap();
+        let fresh = manual["token"].as_str().unwrap().to_string();
+        assert!(fresh != ROT_OLD && fresh != next);
+        let after = rot_pairing(&state);
+        assert_eq!(after.token, fresh);
+        assert!(after.next_token.is_none() && after.rotation.is_none());
+        assert!(state.config.valid_pairing_id(ROT_OLD).is_none());
+        assert!(state.config.valid_pairing_id(&next).is_none());
+        assert!(closed(&old_socket.close).await);
+        assert!(closed(&on_next.close).await);
+        drop(old_socket);
+
+        // Revoke by the current key during a rotation removes both keys.
+        let (state, _dir) = rotation_state();
+        let old_socket = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        rotate(&state, "boss", "auto").await.unwrap();
+        let next = rot_pairing(&state).next_token.unwrap();
+        let on_next = fake_bridge(&state, &next, "stranger", &[]);
+        revoke_pairing(State(state.clone()), Path(ROT_OLD.into()), Query(HashMap::new()), session_headers(&state, "boss"))
+            .await.unwrap();
+        assert!(state.config.snapshot().pairing_tokens.is_empty());
+        assert!(state.config.valid_pairing_id(&next).is_none());
+        assert!(closed(&old_socket.close).await);
+        assert!(closed(&on_next.close).await);
+    }
+
+    #[test]
+    fn rotate_token_ack_answers_only_saved() {
+        let saved = json!({"type": "rotate_token_result", "rotation_id": "r1", "ok": true, "stage": "saved"});
+        assert_eq!(rotate_token_ack(&saved), Some(json!({"type": "rotate_token_ack", "rotation_id": "r1"})));
+        let failed = json!({"type": "rotate_token_result", "rotation_id": "r1", "ok": false, "stage": "before_write"});
+        assert_eq!(rotate_token_ack(&failed), None);
+        assert_eq!(rotate_token_ack(&json!({"type": "rotate_token_result", "ok": true, "stage": "saved"})), None);
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_rechecks_eligibility_under_the_config_lock() {
+        let (state, _dir) = rotation_state();
+        let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        // A sibling registers on the key after the unlocked pre-check passed.
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.store.upsert_agent("sibling", "Sibling", &format!("pairing:{ROT_PAIRING}"), false, false, 0);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.0["detail"].as_str().unwrap().contains("Shared by 2 agents"));
+        assert!(rot_pairing(&state).next_token.is_none() && rot_pairing(&state).rotation.is_none());
+        assert!(rotate_frames(&mut bot.rx).is_empty(), "no key may be sent after a failed re-check");
+        state.hub.store.remove_agent("sibling");
+
+        // A legacy `pairing:{name}` sibling counts the same way.
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.store.upsert_agent("old-bot", "Old bot", "pairing:claude", false, false, 0);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        state.hub.store.remove_agent("old-bot");
+
+        // The agent dropping in the window is refused as well.
+        let conn_id = bot.conn_id;
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.unregister_connection(conn_id);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.0["detail"].as_str().unwrap().contains("offline"));
+        assert!(rot_pairing(&state).next_token.is_none());
+
+        // With nothing changed in the window it goes through.
+        let _bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        assert!(start_auto_rotation_with(&state, ROT_PAIRING, || {}).is_ok());
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_counts_legacy_name_rows_as_siblings() {
+        let (state, _dir) = rotation_state();
+        // Registered before sources carried the pairing id; offline now.
+        state.hub.store.upsert_agent("old-bot", "Old bot", "pairing:claude", false, false, 0);
+        let _bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        let refused = rotate(&state, "boss", "auto").await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.0["detail"].as_str().unwrap().contains("Shared by 2 agents"));
+        let listed = list_pairing(State(state.clone()), Query(HashMap::new()), session_headers(&state, "boss"))
+            .await.unwrap().0;
+        assert_eq!(listed["tokens"][0]["auto_rotate"]["ok"], false);
+        assert!(rot_pairing(&state).next_token.is_none());
+
+        // Another pairing now shares the name, so the legacy row belongs to
+        // neither (as in the agent sources list) and auto is allowed again.
+        state.config.update(|c| {
+            c.pairing_tokens.push(PairingToken {
+                id: "pair-other".into(),
+                token: "other-key".into(),
+                name: "claude".into(),
+                created_at: 2.0,
+                ..Default::default()
+            });
+        });
+        assert!(rotate(&state, "boss", "auto").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_round_trips_over_a_real_bridge_socket() {
+        use tokio_tungstenite::tungstenite::Message as TMsg;
+        let (state, _dir) = rotation_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let hello = || TMsg::Text(json!({
+            "type": "hello", "capabilities": ["rotate_token"],
+            "agents": [{"id": "bot", "name": "Bot"}],
+        }).to_string().into());
+        async fn next_text(
+            socket: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+            kind: &str,
+        ) -> Option<Value> {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match socket.next().await {
+                        Some(Ok(TMsg::Text(t))) => {
+                            let v: Value = serde_json::from_str(&t).unwrap();
+                            if v["type"] == kind { return Some(v); }
+                        }
+                        Some(Ok(TMsg::Close(_))) | Some(Err(_)) | None => return None,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }).await.ok().flatten()
+        }
+
+        let (mut old, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/agent/ws?token={ROT_OLD}")).await.unwrap();
+        old.send(hello()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !state.hub.agent_pairing_conn("bot").is_some_and(|c| !c.capabilities.is_empty()) {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("hello should register with capabilities");
+
+        rotate(&state, "boss", "auto").await.unwrap();
+        let frame = next_text(&mut old, "rotate_token").await.expect("rotate_token frame");
+        let new_key = frame["token"].as_str().unwrap().to_string();
+        let rid = frame["rotation_id"].as_str().unwrap().to_string();
+        old.send(TMsg::Text(json!({"type": "rotate_token_result", "rotation_id": rid, "ok": true, "stage": "saved"}).to_string().into()))
+            .await.unwrap();
+        // The ack follows once `saved` (and so everything before it) is handled.
+        let ack = next_text(&mut old, "rotate_token_ack").await.expect("rotate_token_ack frame");
+        assert_eq!(ack, json!({"type": "rotate_token_ack", "rotation_id": rid}));
+        assert_eq!(rot_pairing(&state).rotation.map(|r| r.state), Some(RotationState::Saved));
+
+        // Frames queued to the old socket before the commit still arrive:
+        // more than the socket buffers hold, so most sit in the writer's
+        // queue when the commit closes the socket.
+        let filler = "x".repeat(32 * 1024);
+        const QUEUED: usize = 300;
+        for n in 0..QUEUED {
+            assert!(state.hub.send_to_pairing_agent(ROT_OLD, "bot", json!({"type": "filler", "n": n, "pad": filler})));
+        }
+
+        let (mut fresh, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/agent/ws?token={new_key}")).await.unwrap();
+        fresh.send(TMsg::Text(json!({
+            "type": "hello", "capabilities": ["rotate_token"], "rotated": rid,
+            "agents": [{"id": "bot", "name": "Bot"}],
+        }).to_string().into())).await.unwrap();
+        let delivered = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut last = None;
+            loop {
+                match old.next().await {
+                    Some(Ok(TMsg::Text(t))) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] == "filler" { last = v["n"].as_u64(); }
+                    }
+                    Some(Ok(TMsg::Close(_))) | Some(Err(_)) | None => return last,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }).await.expect("old socket should close on commit");
+        assert_eq!(delivered, Some(QUEUED as u64 - 1), "queued frames were dropped at the switch");
+        assert_eq!(rot_pairing(&state).token, new_key);
+        assert!(rot_pairing(&state).rotation.is_none());
+        assert!(tokio_tungstenite::connect_async(format!("ws://{addr}/agent/ws?token={ROT_OLD}")).await.is_err());
+        server.abort();
     }
 }

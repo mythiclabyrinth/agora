@@ -13,6 +13,7 @@ export function ArmedButton({
   style,
   accessibilityLabel,
   compact = false,
+  disabled = false,
 }: {
   label: string;
   armedLabel?: string;
@@ -21,6 +22,8 @@ export function ArmedButton({
   accessibilityLabel?: string;
   /** Visually smaller; keeps a ~44pt touch target via hitSlop. */
   compact?: boolean;
+  /** Inert while true (e.g. a request is in flight); also disarms. */
+  disabled?: boolean;
 }) {
   const styles = useStyles();
   const [armed, setArmed] = useState(false);
@@ -31,8 +34,14 @@ export function ArmedButton({
     },
     [],
   );
+  useEffect(() => {
+    if (!disabled) return;
+    if (timer.current) clearTimeout(timer.current);
+    setArmed(false);
+  }, [disabled]);
 
   const press = () => {
+    if (disabled) return;
     if (armed) {
       if (timer.current) clearTimeout(timer.current);
       setArmed(false);
@@ -54,9 +63,11 @@ export function ArmedButton({
       accessibilityHint={
         armed ? "Activate again within five seconds to confirm" : undefined
       }
+      accessibilityState={disabled ? { disabled: true } : undefined}
+      disabled={disabled}
       onPress={press}
       hitSlop={compact ? { top: 10, bottom: 10, left: 8, right: 8 } : undefined}
-      style={[styles.btn, compact && styles.compact, armed && styles.armed, style]}
+      style={[styles.btn, compact && styles.compact, armed && styles.armed, disabled && styles.disabled, style]}
     >
       <Text style={[styles.text, compact && styles.compactText]}>{armed ? armedLabel : label}</Text>
     </Pressable>
@@ -84,4 +95,5 @@ const useStyles = createThemedStyles(({ colors }) => ({
   armed: { backgroundColor: colors.dangerSoft, borderColor: colors.red },
   text: { color: colors.red, fontSize: 12.5, fontWeight: "600" },
   compactText: { fontSize: 11.5 },
+  disabled: { opacity: 0.45 },
 }));

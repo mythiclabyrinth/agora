@@ -24,6 +24,8 @@ Only dependency: `pip install websockets`.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import argparse
 import asyncio
 import base64
@@ -1401,7 +1403,8 @@ def _download_attachment(http_base: str, token: str, agent_id: str, att: dict, p
 
 
 def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = "",
-                            token: str = "", agent_id: str = "") -> tuple[list[Path], list[Path], list[str]]:
+                            token: str | Callable[[], str] = "",
+                            agent_id: str = "") -> tuple[list[Path], list[Path], list[str]]:
     """Write inlined attachment bytes into ``dest_dir`` for Codex to read.
 
     The hub inlines files up to a size cap as base64 (``data_b64``); larger
@@ -1409,6 +1412,10 @@ def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = 
     ``(saved, images, notes)``: the saved paths, the subset that are images (attached to the run
     via ``codex -i`` so the model actually sees them), and human/agent-readable
     note lines describing every attachment to append to the prompt.
+
+    ``token`` is the pairing key for those downloads: a string, or a
+    zero-arg callable returning the current key (asked per download, so a
+    key rotation mid-batch is picked up).
     """
     saved: list[Path] = []
     images: list[Path] = []
@@ -1424,7 +1431,11 @@ def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = 
             if att.get("id") and http_base and token and agent_id:
                 path = _unique_path(dest_dir, _safe_filename(filename))
                 try:
-                    written = _download_attachment(http_base, token, agent_id, att, path)
+                    # ``token`` may be a callable: each download asks for the
+                    # current key, so a rotation that commits mid-batch (and
+                    # retires the old key) doesn't fail the rest with 401.
+                    key = token() if callable(token) else token
+                    written = _download_attachment(http_base, key, agent_id, att, path)
                 except AttachmentSizeMismatch as e:
                     notes.append(f"- {filename} ({mime}, {size} bytes) — downloaded size mismatch ({e})")
                     continue
@@ -1475,9 +1486,11 @@ def checked_launcher(value: str) -> str:
 
 class Bridge:
     def __init__(self, args: argparse.Namespace) -> None:
-        self.token = args.token
-        self.url = self._normalize_url(args.url, args.token)
-        self.http_base = self._http_base(self.url)
+        source = getattr(args, "pairing_key_source", None)
+        self.pairing_key_source = (source if isinstance(source, PairingKeySource)
+                                   else PairingKeySource("fixed"))
+        self.agora_url = args.url
+        self._use_pairing_key(args.token)
         self.agent_id = args.agent_id
         self.agent_name = args.agent_name
         self.avatar = load_agent_avatar(args.agent_avatar, Path(args.env_file))
@@ -4226,7 +4239,7 @@ class Bridge:
             return text, [], None
         tmpdir = tempfile.mkdtemp(prefix="agora-att-")
         saved, images, notes = materialize_attachments(
-            attachments, Path(tmpdir), self.http_base, self.token, self.agent_id
+            attachments, Path(tmpdir), self.http_base, lambda: self.token, self.agent_id
         )
         prompt = text
         if notes:
@@ -4535,6 +4548,201 @@ class Bridge:
             agent["bot_loop_limit"] = self.bot_loop_limit
         return agent
 
+    # ------------------------------------------------------- pairing key
+
+    def _key_source(self) -> PairingKeySource:
+        source = getattr(self, "pairing_key_source", None)
+        return source if isinstance(source, PairingKeySource) else PairingKeySource("fixed")
+
+    def _use_pairing_key(self, token: str) -> None:
+        """Point the socket URL and file-download credential at ``token``."""
+        self.token = token
+        self.url = self._normalize_url(self.agora_url, token)
+        self.http_base = self._http_base(self.url)
+
+    def _reread_pairing_key(self) -> bool:
+        """After a failed connect, pick up a key pasted into the writable
+        source, so a manual rotation needs no restart."""
+        source = self._key_source()
+        if not source.writable:
+            return False
+        token = source.read()
+        if not token or token == self.token or not _PAIRING_KEY_RE.fullmatch(token):
+            return False
+        self._use_pairing_key(token)
+        log(f"pairing key in {source.describe()} changed; using it")
+        return True
+
+    def pairing_hello(self, agents: list) -> dict:
+        """The hello frame; offers automatic rotation only when the key can be saved."""
+        frame: dict = {"type": "hello", "agents": agents}
+        if self._key_source().writable:
+            frame["capabilities"] = ["rotate_token"]
+        rotated = self.__dict__.pop("_rotated_id", None)
+        if rotated:
+            frame["rotated"] = rotated
+        return frame
+
+    def _start_sender(self, ws) -> asyncio.Task:
+        """Start the task that drains the outbox onto ``ws``."""
+        idle = asyncio.Event()
+        idle.set()
+        task = asyncio.create_task(self._send_outbox(ws, idle))
+        self._sender_idle = (task, idle)
+        return task
+
+    async def _send_outbox(self, ws, idle: asyncio.Event) -> None:
+        """Send queued frames; ``idle`` is clear exactly while a send runs.
+
+        Taking a frame and clearing ``idle`` happen with no await between
+        them, so a frame is either still in the outbox or being sent.
+        """
+        while True:
+            frame = await self.outbox.get()
+            idle.clear()
+            try:
+                await ws.send(json.dumps(frame))
+            finally:
+                idle.set()
+            # Yield before taking the next frame, so a waiting _stop_sender
+            # (woken by idle.set) cancels us before we start another send.
+            await asyncio.sleep(0)
+
+    async def _stop_sender(self, sender) -> None:
+        """Stop the outbox sender between frames, never in the middle of one.
+
+        Cancelling websockets' send() mid-frame leaves a partial frame on the
+        wire and corrupts the connection, which would lose ``saved`` (sent
+        next on the same socket). So wait until no send is running, then
+        cancel with no await in between: the sender can't take another frame.
+        """
+        task, idle = getattr(self, "_sender_idle", (None, None))
+        if task is sender and idle is not None:
+            # Bounded: a send stalled on a peer that stopped reading would
+            # otherwise hold this read loop until the keepalive gives up.
+            # Past the bound the old socket may be corrupted, which is fine:
+            # the key is already saved, and reconnecting on it commits.
+            deadline = asyncio.get_running_loop().time() + STOP_SENDER_TIMEOUT
+            while not idle.is_set():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(idle.wait(), remaining)
+                except asyncio.TimeoutError:
+                    break
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+
+    async def _handle_rotate_token(self, ws, frame: dict, sender=None) -> bool:
+        """Save a replacement key Agora pushed; True means reconnect with it now.
+
+        The result goes straight onto ``ws`` (the old-key socket) so it can't
+        queue behind the outbox. Before ``saved``, ``sender`` (the task that
+        drains the outbox onto ``ws``) is stopped: ``saved`` is the last frame
+        on the old socket and anything still queued waits for the new one.
+        The key itself is never logged.
+        """
+        if frame.get("agent_id") != self.agent_id:
+            return False
+        rotation_id = frame.get("rotation_id")
+        if not isinstance(rotation_id, str) or not rotation_id:
+            return False
+        token = frame.get("token")
+        source = self._key_source()
+        result = {"type": "rotate_token_result", "rotation_id": rotation_id}
+        error = None
+        if not source.writable:
+            error = f"Bridge key comes from {source.describe()}; rotate manually"
+        elif not isinstance(token, str) or not _PAIRING_KEY_RE.fullmatch(token):
+            error = "the replacement key is malformed"
+        elif source.read() != token:  # equal: a resend of a key already saved
+            try:
+                source.write(token)
+            except PairingKeyNotSaved as exc:
+                if exc.written:
+                    # Neither outcome is certain, so drop the old socket.
+                    # The reconnect either finds the new key in the source
+                    # (Agora commits on it) or comes back on the old key,
+                    # where Agora's resend meets the read-back above.
+                    log(f"key rotation {rotation_id}: {exc}; reconnecting")
+                    if sender is not None:
+                        # Like the saved path: a frame the sender took off
+                        # the outbox during the close would be lost.
+                        await self._stop_sender(sender)
+                    await ws.close()
+                    return False
+                error = str(exc)
+        if error:
+            log(f"key rotation {rotation_id} not saved: {error}")
+            await ws.send(json.dumps({**result, "ok": False, "stage": "before_write",
+                                      "error": error}))
+            return False
+        self._use_pairing_key(token)
+        self._rotated_id = rotation_id
+        if sender is not None:
+            await self._stop_sender(sender)
+        log(f"key rotation {rotation_id}: new key saved to {source.describe()}; reconnecting")
+        await ws.send(json.dumps({**result, "ok": True, "stage": "saved"}))
+        return True
+
+    def _retire_socket(self, ws, rotation_id=None) -> None:
+        """Keep reading the pre-rotation socket until Agora closes it.
+
+        Frames Agora already put on it (a history_response a running turn is
+        waiting for, a message) are still handled while the new-key socket
+        takes over; Agora closes it once the new key registers. Agora answers
+        ``saved`` with ``rotate_token_ack`` after handling everything sent
+        before it; ``_await_rotation_ack`` holds the new socket back until
+        then, so no frame sent on the old key is lost when the agent moves.
+        """
+        acked = asyncio.Event()
+        self._rotation_acked = acked
+
+        async def read() -> None:
+            async for raw in ws:
+                try:
+                    frame = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(frame, dict):
+                    continue
+                if frame.get("type") == "rotate_token_ack":
+                    if frame.get("rotation_id") == rotation_id:
+                        acked.set()
+                elif (frame.get("type") != "rotate_token"
+                        and frame.get("agent_id") == self.agent_id):
+                    self._dispatch_frame(frame)
+
+        async def drain() -> None:
+            try:
+                await asyncio.wait_for(read(), RETIRED_SOCKET_GRACE)
+            except (asyncio.TimeoutError, OSError, websockets.WebSocketException):
+                pass
+            finally:
+                # Closed: no ack is coming, so stop holding the new socket.
+                acked.set()
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+
+        task = asyncio.create_task(drain())
+        retired = self.__dict__.setdefault("_retired_sockets", set())
+        retired.add(task)
+        task.add_done_callback(retired.discard)
+
+    async def _await_rotation_ack(self) -> None:
+        """Wait for Agora's ``rotate_token_ack`` on the retired socket, at
+        most ROTATE_ACK_TIMEOUT (an older Agora never sends one)."""
+        acked = self.__dict__.pop("_rotation_acked", None)
+        if acked is None:
+            return
+        try:
+            await asyncio.wait_for(acked.wait(), ROTATE_ACK_TIMEOUT)
+        except asyncio.TimeoutError:
+            log("key rotation: Agora did not acknowledge the saved key; reconnecting anyway")
+
     async def run(self) -> None:
         backoff = 1.0
         while True:
@@ -4544,32 +4752,61 @@ class Bridge:
                 # socket handler can sit in a large send or blocking store
                 # work and not read pings for a while). 60s rides those
                 # stalls out; genuinely dead links still get reaped.
-                async with websockets.connect(
+                ws = await websockets.connect(
                     self.url, max_size=64 * 1024 * 1024, ping_timeout=60
-                ) as ws:
+                )
+                retired = False
+                try:
                     log("connected, registering agent")
                     agent = self.hello_agent()
-                    await ws.send(json.dumps({
-                        "type": "hello",
-                        "agents": [agent],
-                    }))
+                    await ws.send(json.dumps(self.pairing_hello([agent])))
                     backoff = 1.0
-                    await self._pump(ws)
+                    retired = await self._pump(ws)
+                finally:
+                    # A socket retired by a key rotation drains and closes
+                    # in the background (_retire_socket).
+                    if not retired:
+                        await ws.close()
+                if retired:
+                    # Rotated: reconnect on the new key once Agora has
+                    # handled everything sent on the old one. Running turns
+                    # are their own tasks and the outbox outlives the
+                    # socket, so neither notices.
+                    await self._await_rotation_ack()
+                    continue
             except (OSError, websockets.WebSocketException) as e:
                 log(f"disconnected: {e!r}")
             except asyncio.CancelledError:
                 raise
+            self._reread_pairing_key()
             log(f"reconnecting in {backoff:.0f}s")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 60)
 
-    async def _pump(self, ws) -> None:
-        async def sender() -> None:
-            while True:
-                frame = await self.outbox.get()
-                await ws.send(json.dumps(frame))
+    def _dispatch_frame(self, frame: dict) -> None:
+        """Act on one frame addressed to this agent."""
+        kind = frame.get("type")
+        if kind == "inbound":
+            asyncio.create_task(self.handle_inbound(frame))
+        elif kind in ("inbound_update", "inbound_delete"):
+            self.handle_inbound_control(frame)
+        elif kind == "usage_refresh":
+            for account in self.accounts:
+                self._request_panel_refresh(account)
+        elif kind == "history_response":
+            self.handle_history_response(frame)
+        elif kind == "schedule_response":
+            self.handle_schedule_response(frame)
+        elif kind == "error":
+            log(
+                f"{frame.get('frame_type', 'frame')} rejected"
+                f" [{frame.get('request_id') or 'uncorrelated'}]:"
+                f" {frame.get('error', 'unknown error')}"
+            )
 
-        send_task = asyncio.create_task(sender())
+    async def _pump(self, ws) -> bool:
+        """Serve one connection; True when a key rotation retired it."""
+        send_task = self._start_sender(ws)
         self._sent_account_usage = {}
         self._sent_usage_routing = None
         panel_task = None
@@ -4583,26 +4820,17 @@ class Bridge:
                     frame = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
+                if frame.get("type") == "rotate_token":
+                    if await self._handle_rotate_token(ws, frame, sender=send_task):
+                        # Queued frames stay in the outbox for the new
+                        # socket; a send already started has been written.
+                        self._retire_socket(ws, frame.get("rotation_id"))
+                        return True
+                    continue
                 if frame.get("agent_id") != self.agent_id:
                     continue
-                kind = frame.get("type")
-                if kind == "inbound":
-                    asyncio.create_task(self.handle_inbound(frame))
-                elif kind in ("inbound_update", "inbound_delete"):
-                    self.handle_inbound_control(frame)
-                elif kind == "usage_refresh":
-                    for account in self.accounts:
-                        self._request_panel_refresh(account)
-                elif kind == "history_response":
-                    self.handle_history_response(frame)
-                elif kind == "schedule_response":
-                    self.handle_schedule_response(frame)
-                elif kind == "error":
-                    log(
-                        f"{frame.get('frame_type', 'frame')} rejected"
-                        f" [{frame.get('request_id') or 'uncorrelated'}]:"
-                        f" {frame.get('error', 'unknown error')}"
-                    )
+                self._dispatch_frame(frame)
+            return False
         finally:
             send_task.cancel()
             if panel_task is not None:
@@ -4648,6 +4876,253 @@ def load_agent_avatar(value: str, env_file: Path) -> dict | None:
         log(f"warning: unsupported agent avatar format: {path}")
         return None
     return {"mime": mime, "data": base64.b64encode(data).decode("ascii")}
+
+
+# ---------------------------------------------------------------- pairing key
+
+
+PAIRING_TOKEN_ENV = "AGORA_PAIRING_TOKEN"
+# Agora mints hex keys; any URL-unreserved key is accepted (a pasted manual
+# key still works), but nothing that could break a .env line or the socket
+# URL's query string.
+_PAIRING_KEY_RE = re.compile(r"[A-Za-z0-9._~-]{1,512}")
+# How long a socket retired by a key rotation keeps being read. Agora closes
+# it as soon as the new key registers; this only bounds an older server.
+RETIRED_SOCKET_GRACE = 60.0
+# How long a rotated bridge waits for Agora's rotate_token_ack on the old
+# socket before opening the new one anyway.
+ROTATE_ACK_TIMEOUT = 10.0
+# Longest wait for an in-flight outbox send before stopping the sender anyway.
+STOP_SENDER_TIMEOUT = 5.0
+
+
+class PairingKeyNotSaved(Exception):
+    """A rotated key could not be stored. ``written`` is True only when the
+    file may already hold the new key (read-back failed and so did the undo)."""
+
+    def __init__(self, message: str, *, written: bool = False) -> None:
+        super().__init__(message)
+        self.written = written
+
+
+def _env_line_key(line: str) -> str | None:
+    """The key a .env line assigns, parsed exactly like load_env_file."""
+    line = line.strip()
+    if not line or line.startswith("#"):
+        return None
+    if line.startswith("export "):
+        line = line[len("export "):].lstrip()
+    key, sep, _value = line.partition("=")
+    return key.strip() if sep else None
+
+
+def env_text_value(text: str, key: str) -> str | None:
+    """The value load_env_file would take for ``key`` (its first assignment)."""
+    for line in text.splitlines():
+        if _env_line_key(line) != key:
+            continue
+        value = line.partition("=")[2].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        return value
+    return None
+
+
+def rewrite_env_text(text: str, key: str, value: str) -> str:
+    """Set every assignment of ``key`` to ``value``, or append one.
+
+    Every other line, its line ending, an ``export`` prefix, indentation and
+    the value's quote style survive unchanged.
+    """
+    lines = text.splitlines(keepends=True)
+    newline = next((line[len(line.rstrip("\r\n")):] for line in lines
+                    if line.endswith(("\n", "\r"))), "\n")
+    out: list[str] = []
+    found = False
+    for line in lines:
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        if _env_line_key(body) == key:
+            indent = body[:len(body) - len(body.lstrip())]
+            stripped = body.strip()
+            export = "export " if stripped.startswith("export ") else ""
+            old = stripped.partition("=")[2].strip()
+            quote_char = old[0] if (len(old) >= 2 and old[0] == old[-1]
+                                    and old[0] in ("'", '"')) else ""
+            line = f"{indent}{export}{key}={quote_char}{value}{quote_char}{ending}"
+            found = True
+        out.append(line)
+    if not found:
+        if out and not out[-1].endswith(("\n", "\r")):
+            out.append(newline)
+        out.append(f"{key}={value}{newline}")
+    return "".join(out)
+
+
+def atomic_write_private(path: Path, data: bytes) -> None:
+    """Replace ``path`` with ``data`` all at once: a temp file in the same
+    directory, then os.replace (atomic on Windows and Unix). The result is
+    owner-only (0600) where the platform honours file modes."""
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        _replace_keeping_access(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    if os.name != "nt":
+        # The rename itself should reach the disk before the bridge reports
+        # "saved": after that Agora retires the old key. Best effort only:
+        # the new key is already in place, and some filesystems refuse a
+        # directory fsync; reporting "not saved" then would lock us out.
+        try:
+            dir_fd = os.open(str(path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
+
+
+def _replace_keeping_access(tmp: str, path: Path) -> None:
+    """os.replace, except on Windows when ``path`` exists: ReplaceFileW keeps
+    the original's ACL (os.chmod can't set one), so a key file an operator
+    locked down stays locked down after a rotation."""
+    if os.name == "nt" and path.exists():
+        import ctypes
+        replace_file = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        backup = f"{tmp}.bak"
+        if not replace_file(str(path), tmp, backup, 0x2, None, None):  # IGNORE_MERGE_ERRORS
+            error = ctypes.WinError(ctypes.get_last_error())
+            # ERROR_UNABLE_TO_MOVE_REPLACEMENT can leave the original only
+            # under the backup name; put it back rather than lose the file.
+            if not path.exists() and os.path.exists(backup):
+                os.replace(backup, path)
+            raise error
+        try:
+            os.unlink(backup)
+        except OSError:
+            pass
+        return
+    os.replace(tmp, path)
+
+
+class PairingKeySource:
+    """Where the effective pairing key came from, and whether rotation may
+    rewrite it.
+
+    ``kind`` is "flag" (--token), "env" (the real process environment),
+    "fixed" (handed in directly), "file" (--token-file or
+    AGORA_PAIRING_TOKEN_FILE: the whole file is the key) or "env_file" (the
+    AGORA_PAIRING_TOKEN= line of the .env this bridge loaded). Only the file
+    kinds are writable: a flag or inherited variable can't change from inside
+    the process, so the next start would bring the old key back.
+    """
+
+    WRITABLE = ("file", "env_file")
+
+    def __init__(self, kind: str, path: Path | None = None) -> None:
+        self.kind = kind
+        self.path = Path(path) if path is not None else None
+
+    @property
+    def writable(self) -> bool:
+        return self.kind in self.WRITABLE and self.path is not None
+
+    def describe(self) -> str:
+        return {
+            "flag": "the --token flag",
+            "env": "the process environment",
+            "fixed": "a fixed setting",
+            "file": "the token file",
+            "env_file": "the .env file",
+        }.get(self.kind, self.kind)
+
+    def _target(self) -> Path:
+        # Write through a symlink to the file it names, as an editor would.
+        return Path(os.path.realpath(self.path))
+
+    def read(self) -> str | None:
+        """The key stored at the source now (None: unreadable or not writable)."""
+        if not self.writable:
+            return None
+        try:
+            # latin-1 maps every byte, so an odd byte elsewhere never blocks this.
+            text = self._target().read_bytes().decode("latin-1")
+        except OSError:
+            return None
+        if self.kind == "file":
+            return text.strip() or None
+        return env_text_value(text, PAIRING_TOKEN_ENV) or None
+
+    def write(self, token: str) -> None:
+        """Atomically store ``token`` at the source and read it back.
+
+        Raises PairingKeyNotSaved; ``written`` False means the source still
+        holds what it held before.
+        """
+        if not self.writable:
+            raise PairingKeyNotSaved(f"the key comes from {self.describe()}")
+        target = self._target()
+        existed = target.exists()
+        try:
+            original = target.read_bytes() if existed else b""
+            text = original.decode("latin-1")
+            if self.kind == "file":
+                body = text.rstrip("\r\n")
+                updated = token + text[len(body):]
+            else:
+                updated = rewrite_env_text(text, PAIRING_TOKEN_ENV, token)
+            atomic_write_private(target, updated.encode("latin-1"))
+        except (OSError, ValueError) as exc:
+            raise PairingKeyNotSaved(f"could not write {self.describe()}: {exc}") from None
+        if self.read() == token:
+            return
+        try:
+            # Undo exactly: a source that didn't exist goes away again rather
+            # than being left behind as an empty file.
+            if existed:
+                atomic_write_private(target, original)
+            else:
+                target.unlink()
+        except OSError:
+            raise PairingKeyNotSaved(f"{self.describe()} did not read back the new key",
+                                     written=True) from None
+        raise PairingKeyNotSaved(f"{self.describe()} did not read back the new key; "
+                                 "restored the previous one")
+
+
+def resolve_pairing_key(flag_token: str | None, token_file: str | None,
+                        env_file: Path | None, env_had_token: bool
+                        ) -> tuple[str, PairingKeySource]:
+    """Pick the pairing key by the bridge's precedence; remember its source.
+
+    --token beats --token-file / AGORA_PAIRING_TOKEN_FILE, which beats
+    AGORA_PAIRING_TOKEN. That variable is the .env's (and so writable) only
+    when it was not already in the real environment before load_env_file ran:
+    a real variable wins over the file, so rewriting the file would not stick.
+    Raises OSError when the token file can't be read.
+    """
+    if flag_token:
+        return flag_token, PairingKeySource("flag")
+    if token_file:
+        path = Path(token_file).expanduser()
+        return path.read_text().strip(), PairingKeySource("file", path)
+    token = os.environ.get("AGORA_PAIRING_TOKEN", "")  # literal: scripts/check-agent-docs.mjs scans for it
+    if token and not env_had_token and env_file is not None:
+        return token, PairingKeySource("env_file", Path(env_file))
+    return token, PairingKeySource("env")
 
 
 def load_env_file(path: Path, *, override: bool = False) -> int:
@@ -4709,6 +5184,9 @@ def main() -> None:
     # Load a .env before building the parser so every arg's os.environ-derived
     # default can come from the file (real env vars and CLI flags still win).
     env_file = _env_file_from_argv(sys.argv[1:], script_dir / ".env")
+    # A key already in the real environment beats the .env (see
+    # load_env_file), so only a key the file supplied can be rotated there.
+    env_had_token = PAIRING_TOKEN_ENV in os.environ
     loaded = load_env_file(env_file)
     if loaded:
         log(f"loaded {loaded} setting(s) from {env_file}")
@@ -4823,14 +5301,11 @@ def main() -> None:
     if args.token:
         log("warning: --token on the command line is visible to other local users "
             "(ps/proc). Prefer AGORA_PAIRING_TOKEN or --token-file.")
-    else:
-        if args.token_file:
-            try:
-                args.token = Path(args.token_file).expanduser().read_text().strip()
-            except OSError as e:
-                ap.error(f"cannot read --token-file {args.token_file}: {e}")
-        else:
-            args.token = os.environ.get("AGORA_PAIRING_TOKEN", "")
+    try:
+        args.token, args.pairing_key_source = resolve_pairing_key(
+            args.token, args.token_file, env_file, env_had_token)
+    except OSError as e:
+        ap.error(f"cannot read --token-file {args.token_file}: {e}")
     if not args.token:
         ap.error("a pairing token is required (AGORA_PAIRING_TOKEN, --token-file, or --token)")
     log(f"codex-cli bridge -> {re.sub(r'token=[^&]+', 'token=***', Bridge._normalize_url(args.url, args.token))}")
