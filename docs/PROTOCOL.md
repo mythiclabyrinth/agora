@@ -932,7 +932,15 @@ keeps working. If the bridge already said `saved`, it may hold only the new
 key and will be locked out until given the current key by hand.
 
 Revoking (`DELETE /api/pairing/{key}`) works mid-rotation with either key and
-closes sockets on both.
+closes sockets on both. A key that no pairing accepts (for example one a
+rotation already retired) now gets `404` instead of a silent `200`.
+
+A pending rotation does not expire on its own: until it commits, is cancelled
+or is replaced by a manual rotation, **both** keys stay valid (that is what
+keeps a bridge that saved the new key from being locked out). The agent card
+flags a rotation that has stalled or is on hold; an admin retiring a
+compromised key should finish it — cancel, or rotate manually — rather than
+leave it pending.
 
 ## Bridge kits
 

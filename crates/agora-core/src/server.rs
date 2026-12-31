@@ -7689,7 +7689,9 @@ async fn handle_agent_socket(
     // Unregistering drops the hub's senders; with ours gone too the writer
     // flushes what is already queued (e.g. a reply a running turn waits for
     // when a rotation commit closes the old-key socket), sends a close and
-    // ends. A peer that stops reading only gets a short grace. A revoke,
+    // ends. This applies to every exit that wasn't a revoke-style close
+    // (including ordinary peer disconnects, where the writer normally fails
+    // at once); a peer that stops reading only gets a short grace. A revoke,
     // manual rotation or cancel cuts the dead key off without a flush.
     let flush = !notified || state.hub.pairing_conn_graceful(conn_id);
     state.hub.unregister_connection(conn_id);

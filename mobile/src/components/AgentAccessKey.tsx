@@ -130,7 +130,7 @@ export function AgentAccessKey({ agentId, agentName, pairingId }: {
           <View style={styles.actions}>
             {pending ? (
               // Even "sent" may mean the bridge already holds the new key.
-              <ArmedButton label="Cancel rotation" armedLabel="Cancel anyway?" onConfirm={cancel} />
+              <ArmedButton label="Cancel rotation" armedLabel="Cancel anyway?" onConfirm={cancel} disabled={busy} />
             ) : (
               <Pressable accessibilityRole="button" accessibilityLabel={rotation?.state === "failed" ? "Rotate again" : "Rotate key"}
                 accessibilityState={{ disabled: busy || !autoOk }} accessibilityHint={!autoOk ? reason : undefined}

@@ -6970,8 +6970,19 @@ class Bridge:
         """
         task, idle = getattr(self, "_sender_idle", (None, None))
         if task is sender and idle is not None:
+            # Bounded: a send stalled on a peer that stopped reading would
+            # otherwise hold this read loop until the keepalive gives up.
+            # Past the bound the old socket may be corrupted, which is fine:
+            # the key is already saved, and reconnecting on it commits.
+            deadline = asyncio.get_running_loop().time() + STOP_SENDER_TIMEOUT
             while not idle.is_set():
-                await idle.wait()
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(idle.wait(), remaining)
+                except asyncio.TimeoutError:
+                    break
         sender.cancel()
         await asyncio.gather(sender, return_exceptions=True)
 
@@ -7239,6 +7250,8 @@ RETIRED_SOCKET_GRACE = 60.0
 # How long a rotated bridge waits for Agora's rotate_token_ack on the old
 # socket before opening the new one anyway.
 ROTATE_ACK_TIMEOUT = 10.0
+# Longest wait for an in-flight outbox send before stopping the sender anyway.
+STOP_SENDER_TIMEOUT = 5.0
 
 
 class PairingKeyNotSaved(Exception):
@@ -7464,7 +7477,7 @@ def resolve_pairing_key(flag_token: str | None, token_file: str | None,
     if token_file:
         path = Path(token_file).expanduser()
         return path.read_text().strip(), PairingKeySource("file", path)
-    token = os.environ.get(PAIRING_TOKEN_ENV, "")
+    token = os.environ.get("AGORA_PAIRING_TOKEN", "")  # literal: scripts/check-agent-docs.mjs scans for it
     if token and not env_had_token and env_file is not None:
         return token, PairingKeySource("env_file", Path(env_file))
     return token, PairingKeySource("env")
@@ -7689,12 +7702,29 @@ def main() -> None:
     # Children held for background work outlive their turn, so the process must
     # reap them on the way out. SIGTERM's default disposition would skip the
     # finally below; turning it into SystemExit lets the sweep run.
+    running: dict = {}
+
+    async def serve() -> None:
+        running["loop"] = asyncio.get_running_loop()
+        await instance.run()
+
+    def exit_now() -> None:
+        raise SystemExit(0)
+
     def shutdown(*_args) -> None:
         instance._shutting_down = True
-        sys.exit(0)
+        loop = running.get("loop")
+        if loop is not None and loop.is_running():
+            # Exit from a loop callback, not from inside this handler: when
+            # the signal interrupts a GC/weakref callback, a SystemExit raised
+            # here is swallowed ("Exception ignored") and the bridge keeps
+            # running. asyncio re-raises SystemExit from callbacks.
+            loop.call_soon_threadsafe(exit_now)
+        else:
+            sys.exit(0)
     signal.signal(signal.SIGTERM, shutdown)
     try:
-        asyncio.run(instance.run())
+        asyncio.run(serve())
     except KeyboardInterrupt:
         pass
     finally:

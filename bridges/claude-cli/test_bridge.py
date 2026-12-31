@@ -9513,6 +9513,23 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.sent, [{"n": 1}])
         self.assertEqual(b.outbox.get_nowait(), {"n": 2})
 
+    async def test_stop_sender_gives_up_on_a_stalled_send(self):
+        """CI review: a peer that stopped reading must not hold the read loop."""
+        b = self._bridge(self._env_source())
+        started = asyncio.Event()
+
+        class StalledWS:
+            async def send(self, data):
+                started.set()
+                await asyncio.Event().wait()  # never returns
+
+        sender = b._start_sender(StalledWS())
+        b.outbox.put_nowait({"n": 1})
+        await started.wait()
+        with patch.object(bridge, "STOP_SENDER_TIMEOUT", 0.05):
+            await asyncio.wait_for(b._stop_sender(sender), 2)
+        self.assertTrue(sender.done())
+
     async def test_stop_sender_cancels_an_idle_sender_at_once(self):
         b = self._bridge(self._env_source())
         ws = _RotationWS()
@@ -9948,7 +9965,7 @@ class PairingKeyHelpersStayIdenticalTests(unittest.TestCase):
         copy must not silently miss the other four."""
         bridge_root = Path(__file__).parents[1]
         module_names = {"PAIRING_TOKEN_ENV", "_PAIRING_KEY_RE", "RETIRED_SOCKET_GRACE",
-                        "ROTATE_ACK_TIMEOUT",
+                        "ROTATE_ACK_TIMEOUT", "STOP_SENDER_TIMEOUT",
                         "PairingKeyNotSaved", "_env_line_key", "env_text_value",
                         "rewrite_env_text", "atomic_write_private", "_replace_keeping_access", "PairingKeySource",
                         "resolve_pairing_key"}
