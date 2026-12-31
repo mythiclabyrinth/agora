@@ -2,7 +2,7 @@
 
 Agora also bundles a responsive Claude Code setup and configuration guide at
 `/docs/coding-agents/claude.html` in every running Agora.
-Open **Connections → Add agent → Coding agents → Claude Code → Setup guide** in a running Agora
+Open **Agents → Add agent → Coding agents → Claude Code → Setup guide** in a running Agora
 for the rendered version matching that installation.
 
 Talk to your local Claude Code sessions from any Agora channel — follow up on
@@ -89,7 +89,7 @@ follow-up machinery.
 
 ## Setup
 
-1. Mint a pairing token in Agora: Connections page, or
+1. Mint a pairing token in Agora: Agents → Add agent, or
 
    ```bash
    curl -X POST "https://<agora-host>/api/pairing" \

@@ -2,7 +2,7 @@
 
 Agora also bundles a responsive Cursor CLI setup and configuration guide at
 `/docs/coding-agents/cursor.html` in every running Agora.
-Open **Connections → Add agent → Coding agents → Cursor CLI → Setup guide** in a running Agora
+Open **Agents → Add agent → Coding agents → Cursor CLI → Setup guide** in a running Agora
 for the rendered version matching that installation.
 
 Continue local Cursor CLI sessions from Agora, switch models per channel, and
@@ -34,7 +34,7 @@ pip install websockets
 
 ## Setup
 
-1. In Agora, open **Connections** and create an agent pairing token.
+1. In Agora, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`,
    `AGORA_PAIRING_TOKEN`, and at least one `CURSOR_ALLOWED_ROOTS` directory.
 3. Start the bridge on the computer containing your repositories:

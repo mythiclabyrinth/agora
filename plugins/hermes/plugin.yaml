@@ -11,7 +11,7 @@ requires_env:
     password: false
 optional_env:
   - name: AGORA_PAIRING_TOKEN
-    description: "Pairing token created in Agora Connections"
+    description: "Pairing token created in Agora under Agents"
     prompt: "Agora pairing token"
     password: true
   - name: AGORA_PAIRING_TOKEN_FILE

@@ -17,7 +17,7 @@ they are read at use time and are not copied into `config.json`.
 | `bind` | `127.0.0.1` | `0.0.0.0` accepts LAN/remote connections — read [Staying safe on a network](self-hosting.md#staying-safe-on-a-network) first. |
 | `port` | `4470` | Falls back to an ephemeral port if taken. `AGORA_PORT` wins over the PaaS `PORT` fallback. |
 | `require_tls` | `false` | Refuse plaintext outbound connections to non-loopback hosts. |
-| `connections` | `[]` | Outbound Pantheo endpoints — managed from the [Connections pane](agents.md), not by hand. |
+| `connections` | `[]` | Outbound Pantheo endpoints — managed from the [Agents panel](agents.md), not by hand. |
 | `pairing_tokens` | `[]` | Dial-in agent credentials — likewise managed from the UI. |
 | `max_file_mb` | `10` | Per-attachment upload cap. |
 | `max_video_mb` | `100` | Cap for video attachments (MP4, MOV, M4V, WebM). |

@@ -7,7 +7,7 @@ NousResearch/hermes-agent commit `3e09adb`.
 
 ## Install
 
-1. In Agora, open **Connections → Add agent → Hermes**, create access, and copy
+1. In Agora, open **Agents → Add agent → Hermes**, create access, and copy
    the pairing token.
 2. Install and configure the plugin:
 

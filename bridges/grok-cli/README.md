@@ -2,7 +2,7 @@
 
 Agora also bundles a Grok Build CLI setup and configuration guide at
 `/docs/coding-agents/grok.html` in every running Agora. Open
-**Connections → Add agent → Coding agents → Grok Build CLI → Setup guide** in
+**Agents → Add agent → Coding agents → Grok Build CLI → Setup guide** in
 a running Agora for the rendered version matching that installation.
 
 Continue local Grok Build CLI (`grok`) sessions from Agora with your Grok
@@ -28,7 +28,7 @@ and each account needs its own login.
 
 ## Setup
 
-1. In Agora, open **Connections** and create an agent pairing token.
+1. In Agora, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`, `AGORA_PAIRING_TOKEN`, and
    at least one `GROK_ALLOWED_ROOTS` directory.
 3. Start the bridge on the computer containing your repositories:

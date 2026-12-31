@@ -24,7 +24,7 @@ appear in the app — local or remote, same steps:
 1. **On the Pantheo side**: enable the *Agora* channel for the agent(s) on the
    admin **Agents** page, and make sure `PANTHEO_API_TOKEN` is set in the
    instance's `.env`.
-2. **On the Agora side**: open **Connections** in the app (or `POST
+2. **On the Agora side**: open **Agents** in the app (or `POST
    /api/connections`) and add:
    - **URL** — `ws://localhost:8765/agora/connect` for a local instance,
      `wss://your-server.example/agora/connect` for a deployed one.
@@ -34,8 +34,8 @@ Agora reconnects with backoff, so restarting either side heals itself. One
 Agora can hold connections to any number of Pantheo instances at once.
 
 Right after connecting, the app introduces itself with an `identify` frame —
-a stable instance id plus the display name set under **Connections → This
-Agora**. A Pantheo serving several Agoras uses that identity to keep each
+a stable instance id plus the display name set under **Settings → Workspace →
+Workspace name**. A Pantheo serving several Agoras uses that identity to keep each
 app's sessions, profile bindings, and deliveries apart (its session list and
 profile builder label chats with the Agora's name).
 
@@ -50,7 +50,7 @@ guides at `/docs/coding-agents/` and `/docs/agents/hermes.html`, also
 Beyond those, anything that can open a WebSocket can be an Agora agent — an
 OpenClaw wrapper, a shell script, whatever:
 
-1. In the app, create a **pairing token** (Connections page, or
+1. In the app, create a **pairing token** (Agents → Add agent, or
    `POST /api/pairing {"name": "my-bot"}`).
 2. Connect to `ws://<agora-host>:<port>/agent/ws?token=<pairing-token>`.
    For a bridge on another machine, set `"bind": "0.0.0.0"` in `config.json`

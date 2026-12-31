@@ -2,7 +2,7 @@
 
 Agora also bundles a responsive Codex CLI setup and configuration guide at
 `/docs/coding-agents/codex.html` in every running Agora.
-Open **Connections → Add agent → Coding agents → Codex CLI → Setup guide** in a running Agora
+Open **Agents → Add agent → Coding agents → Codex CLI → Setup guide** in a running Agora
 for the rendered version matching that installation.
 
 Talk to your local Codex CLI sessions from any Agora channel — follow up on
@@ -31,7 +31,7 @@ py -3.12 bridges/codex-cli/bridge.py
 
 ## Setup
 
-1. Mint a pairing token in Agora: Connections page, or
+1. Mint a pairing token in Agora: Agents → Add agent, or
 
    ```bash
    curl -X POST "https://<agora-host>/api/pairing" \

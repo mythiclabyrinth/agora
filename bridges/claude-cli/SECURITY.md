@@ -77,6 +77,18 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
      still works but warns. The bridge also refuses plaintext `ws://` to any
      non-loopback host (`_reject_insecure_ws`), so a LAN misconfiguration can't
      send the token and traffic in the clear — use `wss://`.
+   - *Rotation (mitigates "never expires"):* an admin can replace the key from
+     the agent's **Access key** card. When the key came from a token file or
+     the loaded `.env`, the bridge writes the new key there itself
+     (`atomic_write_private`: temp file in the same folder, read back after the
+     swap, original restored on failure where possible). On POSIX the rewritten file ends up
+     owner-only (`0600`) and owned by the user running the bridge, whatever
+     its mode and owner were before; Windows keeps the file's existing ACL.
+     The key is never logged, and a key from `--token` or the process
+     environment is never written anywhere (rotate manually instead). For a
+     key that may have leaked, revoke it or use **Rotate manually**: an
+     automatic rotation keeps the old key valid until it completes. See
+     [Key rotation](README.md#key-rotation).
    - *Still open (hub side, Rust):* the token rides in the URL query string
      (`?token=`) and so lands in server/proxy logs; it is unscoped (not limited
      to one agent id or channel set) and never expires. Fixing these means
@@ -204,7 +216,8 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
 | `/new` any directory (4) | Fixed | `_cmd_new` + `CLAUDE_ALLOWED_ROOTS` |
 | Token on CLI / plaintext ws (3, partial) | Fixed (bridge side) | `main`, `_reject_insecure_ws` |
 | RCE / no sandbox (1) | Open | operational (run Claude confined) |
-| Token in query string, unscoped, no expiry (3) | Open | hub (`server.rs`, `config.rs`) |
+| Token in query string, unscoped, no expiry (3) | Open (rotation available) | hub (`server.rs`, `config.rs`) |
+| Key saved to disk on rotation (3) | By design (owner-only, atomic, never logged) | `PairingKeySource`, `atomic_write_private` |
 | `/sessions` / `/status` disclosure (privacy 1, 3) | Open | `format_sessions`, `_cmd_status` |
 | `state.json` perms (privacy 4) | Fixed on save (0600) | `_save_state` |
 | Plaintext API key (privacy 4) | Open | operational |

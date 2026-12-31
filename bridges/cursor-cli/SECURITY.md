@@ -10,8 +10,18 @@ Cursor as access to that host within Cursor's configured restrictions.
   accepting `/new` or `/worktree`, including symlinks and `..`.
 - Do not enable `CURSOR_ALLOW_FORCE` or `CURSOR_DISABLE_SANDBOX` on a shared
   Agora unless every channel member is trusted.
-- Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file,
-  use `wss://` remotely, and rotate a token that may have leaked.
+- Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file
+  and use `wss://` remotely. If a key may have leaked, revoke it or use
+  **Rotate manually** on the agent's **Access key** card in Agora: an
+  automatic rotation keeps the old key valid until it completes.
+- On rotation the bridge saves the new key into the token file or the loaded
+  `.env` it came from (atomic replace, read back, restored on failure where
+  possible).
+  On POSIX the rewritten file ends up owner-only (`0600`) and owned by the
+  user running the bridge; Windows keeps the existing ACL. The key is never
+  logged, and a key from `--token` or the process environment is never
+  written (rotate manually instead). See
+  [Key rotation](README.md#key-rotation).
 - Attachments and prior channel messages are untrusted model input and may
   contain prompt injection. The sandbox—not prompting—is the security boundary.
 - A model can request a local image upload with the attachment sentinel,
