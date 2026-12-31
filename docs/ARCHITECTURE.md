@@ -204,7 +204,7 @@ operator backup and therefore contains DMs; an operator with filesystem
 access can also read SQLite, so this is an application authorization boundary,
 not end-to-end encryption.
 
-Access policy is edited only from the instance-admin Connections surface.
+Access policy is edited only from the instance-admin Agents panel.
 `GET /api/admin/sources` groups remembered agents by the Pantheo connection or
 stable, non-secret pairing-credential id where they last appeared; bearer
 tokens never ride that roster. Pairing ids are generated for new credentials

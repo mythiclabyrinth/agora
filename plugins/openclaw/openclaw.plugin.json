@@ -28,7 +28,7 @@
           },
           "pairingToken": {
             "type": "string",
-            "description": "Pairing token created in Agora under Connections"
+            "description": "Pairing token created in Agora under Agents"
           },
           "pairingTokenFile": {
             "type": "string",

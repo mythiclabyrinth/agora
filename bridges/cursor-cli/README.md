@@ -34,7 +34,7 @@ pip install websockets
 
 ## Setup
 
-1. In Agora, open **Connections** and create an agent pairing token.
+1. In Agora, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`,
    `AGORA_PAIRING_TOKEN`, and at least one `CURSOR_ALLOWED_ROOTS` directory.
 3. Start the bridge on the computer containing your repositories:

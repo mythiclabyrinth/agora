@@ -44,7 +44,7 @@ listener on the OpenClaw machine. Built and type-checked against the
 | --- | --- | --- |
 | `enabled` | Optional | Set to `false` to keep this account configured but stopped. |
 | `url` | Required | Agora http(s) or ws(s) base URL. Plaintext is refused off loopback. |
-| `pairingToken` | Required* | Credential created in Agora under Connections. |
+| `pairingToken` | Required* | Credential created in Agora under Agents. |
 | `pairingTokenFile` | Required* | Read the credential from a file instead, keeping it out of `config.json`. |
 | `allowFrom` | Recommended | Agora user ids allowed to drive this agent. Empty means nobody. |
 | `dmSecurity` | Optional | `allowlist` (default) or `open`. `open` trusts every human who can share a room. |

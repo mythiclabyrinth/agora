@@ -31,7 +31,7 @@ py -3.12 bridges/codex-cli/bridge.py
 
 ## Setup
 
-1. Mint a pairing token in Agora: Connections page, or
+1. Mint a pairing token in Agora: Agents → Add agent, or
 
    ```bash
    curl -X POST "https://<agora-host>/api/pairing" \
