@@ -7,7 +7,7 @@ listener on the OpenClaw machine. Built and type-checked against the
 
 ## Install
 
-1. In Agora, open **Connections → Add agent → OpenClaw**, create access, and
+1. In Agora, open **Agents → Add agent → OpenClaw**, create access, and
    copy the pairing token.
 2. Install the plugin into OpenClaw:
 

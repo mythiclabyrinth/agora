@@ -2,7 +2,7 @@
 
 Agora also bundles a Grok Build CLI setup and configuration guide at
 `/docs/coding-agents/grok.html` in every running Agora. Open
-**Connections → Add agent → Coding agents → Grok Build CLI → Setup guide** in
+**Agents → Add agent → Coding agents → Grok Build CLI → Setup guide** in
 a running Agora for the rendered version matching that installation.
 
 Continue local Grok Build CLI (`grok`) sessions from Agora with your Grok

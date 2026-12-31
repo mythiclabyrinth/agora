@@ -81,7 +81,7 @@ can *do*) and privacy (what an attacker can *learn*) are kept separate.
      the agent's **Access key** card. When the key came from a token file or
      the loaded `.env`, the bridge writes the new key there itself
      (`atomic_write_private`: temp file in the same folder, read back after the
-     swap, original restored on failure). On POSIX the rewritten file ends up
+     swap, original restored on failure where possible). On POSIX the rewritten file ends up
      owner-only (`0600`) and owned by the user running the bridge, whatever
      its mode and owner were before; Windows keeps the file's existing ACL.
      The key is never logged, and a key from `--token` or the process

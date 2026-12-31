@@ -82,7 +82,7 @@ ordered by decreasing severity.
    - *Rotation:* an admin can replace the key from the agent's **Access key**
      card. When the key came from a token file or the loaded `.env`, the
      bridge writes the new key there itself (atomic replace, read back,
-     restored on failure). On POSIX the rewritten file ends up owner-only
+     restored on failure where possible). On POSIX the rewritten file ends up owner-only
      (`0600`) and owned by the user running the bridge; Windows keeps the
      existing ACL. The key is never logged, and a key from `--token` or the
      process environment is never written (rotate manually instead). For a

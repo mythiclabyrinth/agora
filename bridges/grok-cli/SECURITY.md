@@ -37,12 +37,13 @@ Grok as access to that host within the configured restrictions.
   grok (as are `GROK_AUTH*` overrides) so each account keeps its own login. The
   bridge never logs or sends it. `AGORA_*` settings, including the pairing
   token, are never passed to grok or the commands it runs.
-- Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file,
-  use `wss://` remotely. If a key may have leaked, revoke it or use
+- Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file
+  and use `wss://` remotely. If a key may have leaked, revoke it or use
   **Rotate manually** on the agent's **Access key** card in Agora: an
   automatic rotation keeps the old key valid until it completes.
 - On rotation the bridge saves the new key into the token file or the loaded
-  `.env` it read it from (atomic replace, read back, restored on failure).
+  `.env` it came from (atomic replace, read back, restored on failure where
+  possible).
   On POSIX the rewritten file ends up owner-only (`0600`) and owned by the
   user running the bridge; Windows keeps the existing ACL. The key is never
   logged, and a key from `--token` or the process environment is never

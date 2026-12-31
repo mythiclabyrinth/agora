@@ -2,7 +2,7 @@
 
 Agora also bundles a responsive Antigravity CLI setup and configuration guide
 at `/docs/coding-agents/antigravity.html` in every running Agora. Open
-**Connections → Add agent → Coding agents → Antigravity CLI → Setup guide** in
+**Agents → Add agent → Coding agents → Antigravity CLI → Setup guide** in
 a running Agora for the rendered version matching that installation.
 
 Continue local Antigravity CLI (`agy`) conversations from Agora, switch models
