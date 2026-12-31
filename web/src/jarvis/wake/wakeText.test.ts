@@ -12,6 +12,7 @@ describe("stripWakePhrase", () => {
     ["- Agora! Read it back", "Read it back"],
     ["Agora, start a call", "start a call"],
     ["HEY AGORA", ""],
+    ["Agorbis, start a call", "start a call"],
   ])("%j -> %j", (input, expected) => {
     expect(stripWakePhrase(input)).toBe(expected);
   });

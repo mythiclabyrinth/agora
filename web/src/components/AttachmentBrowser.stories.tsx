@@ -54,8 +54,8 @@ export const ChannelWithRenamedThread: Story = {
     await waitFor(() => expect(preview?.naturalWidth).toBeGreaterThan(0));
     const remove = canvas.getByTitle("Delete attachment");
     await userEvent.click(remove);
-    await expect(canvas.findByTitle("Click again to delete from Agora")).resolves.toBeVisible();
-    await userEvent.click(canvas.getByTitle("Click again to delete from Agora"));
+    await expect(canvas.findByTitle("Click again to delete from Agorbis")).resolves.toBeVisible();
+    await userEvent.click(canvas.getByTitle("Click again to delete from Agorbis"));
     await expect(deleted).toHaveBeenCalled();
   },
 };

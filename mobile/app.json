@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Agora",
+    "name": "Agorbis",
     "slug": "agora",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "scheme": "agora",
     "orientation": "default",
     "icon": "./assets/icon.png",
@@ -73,15 +73,15 @@
       [
         "expo-audio",
         {
-          "microphonePermission": "Agora uses the microphone for voice messages and live voice conversations with agents.",
+          "microphonePermission": "Agorbis uses the microphone for voice messages and live voice conversations with agents.",
           "enableBackgroundRecording": true
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Agora needs photo library access so you can attach images to messages.",
-          "cameraPermission": "Agora uses the camera to take photos to attach to messages."
+          "photosPermission": "Agorbis needs photo library access so you can attach images to messages.",
+          "cameraPermission": "Agorbis uses the camera to take photos to attach to messages."
         }
       ]
     ],

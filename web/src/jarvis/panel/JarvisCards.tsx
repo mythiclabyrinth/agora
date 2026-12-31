@@ -1,4 +1,4 @@
-/* Card stack for the Agora assistant: digests, message hits, drafts, and
+/* Card stack for the Agorbis assistant: digests, message hits, drafts, and
    schedules (new ones, changes to the user's own, and their list).
    Cards carry the detail so the spoken answer can stay short. */
 
@@ -271,7 +271,7 @@ function DraftCard({ entry, card }: { entry: JarvisCardEntry; card: JarvisDraftC
         onBlur={() => { if (editing) void saveDraftEdit(api, entry.id); }} />
       <p className="jv-confirm-hint" id={hintId}>
         <Icon name={status === "sent" ? "check" : "lock"} />
-        {status === "sent" ? "Posted to the conversation. Undo is offered in the send notification." : status === "sending" ? "Posting your confirmed message…" : status === "cancelled" ? "This draft is closed. It cannot be sent again." : status === "expired" ? "Nothing was sent. Ask Agora for a fresh draft." : "Only sent after you confirm."}
+        {status === "sent" ? "Posted to the conversation. Undo is offered in the send notification." : status === "sending" ? "Posting your confirmed message…" : status === "cancelled" ? "This draft is closed. It cannot be sent again." : status === "expired" ? "Nothing was sent. Ask Agorbis for a fresh draft." : "Only sent after you confirm."}
       </p>
       <div className="jv-draft-actions">
         {(status === "pending" || status === "sending") && <>
@@ -286,7 +286,7 @@ function DraftCard({ entry, card }: { entry: JarvisCardEntry; card: JarvisDraftC
           <button className="jv-discard" disabled={!live} onClick={e => {
             const panel = e.currentTarget.closest(".jv-panel");
             dismissCardEntry(api, entry);
-            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agora"]')?.focus();
+            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agorbis"]')?.focus();
           }}><Icon name="trash-2" />Discard draft</button>
         </>}
         {status === "sent" && <button className="btn sm" onClick={() => openFromCard(card)}>Open conversation <Icon name="chevron-right" /></button>}
@@ -368,7 +368,7 @@ function ScheduleDraftCard({ entry, card }: { entry: JarvisCardEntry; card: Jarv
         onBlur={() => { if (editing) void saveDraftEdit(api, entry.id); }} />
       <p className="jv-confirm-hint" id={hintId}>
         <Icon name={status === "sent" ? "check" : "lock"} />
-        {status === "sent" ? "Scheduled. Manage it any time from Schedules." : status === "sending" ? "Creating your schedule…" : status === "cancelled" ? "This draft is closed. Nothing was scheduled." : status === "expired" ? "Nothing was scheduled. Ask Agora for a fresh draft." : "Only scheduled after you confirm. It posts as you."}
+        {status === "sent" ? "Scheduled. Manage it any time from Schedules." : status === "sending" ? "Creating your schedule…" : status === "cancelled" ? "This draft is closed. Nothing was scheduled." : status === "expired" ? "Nothing was scheduled. Ask Agorbis for a fresh draft." : "Only scheduled after you confirm. It posts as you."}
       </p>
       <div className="jv-draft-actions">
         {(status === "pending" || status === "sending") && <>
@@ -383,7 +383,7 @@ function ScheduleDraftCard({ entry, card }: { entry: JarvisCardEntry; card: Jarv
           <button className="jv-discard" disabled={!live} onClick={e => {
             const panel = e.currentTarget.closest(".jv-panel");
             dismissCardEntry(api, entry);
-            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agora"]')?.focus();
+            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agorbis"]')?.focus();
           }}><Icon name="trash-2" />Discard</button>
         </>}
       </div>
@@ -428,7 +428,7 @@ function ScheduleChangeCard({ entry, card }: { entry: JarvisCardEntry; card: Jar
       </div>
       <p className="jv-confirm-hint">
         <Icon name={status === "sent" ? "check" : "lock"} />
-        {status === "sent" ? "Done. See it in Schedules." : status === "cancelled" ? "This change is closed. Nothing was changed." : status === "expired" ? "Nothing was changed. Ask Agora again." : "Only applied after you confirm, and only if the schedule hasn't changed meanwhile."}
+        {status === "sent" ? "Done. See it in Schedules." : status === "cancelled" ? "This change is closed. Nothing was changed." : status === "expired" ? "Nothing was changed. Ask Agorbis again." : "Only applied after you confirm, and only if the schedule hasn't changed meanwhile."}
       </p>
       <div className="jv-draft-actions">
         {(status === "pending" || status === "sending") && <>
@@ -438,7 +438,7 @@ function ScheduleChangeCard({ entry, card }: { entry: JarvisCardEntry; card: Jar
           <button className="jv-discard" disabled={!live} onClick={e => {
             const panel = e.currentTarget.closest(".jv-panel");
             dismissCardEntry(api, entry);
-            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agora"]')?.focus();
+            panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agorbis"]')?.focus();
           }}><Icon name="trash-2" />Discard</button>
         </>}
       </div>
@@ -476,7 +476,7 @@ function SchedulesListCard({ card }: { card: JarvisSchedulesCard }) {
         </div>
       </div>
       <ul>{card.items.map(item => <ScheduleRow key={item.id} item={item} />)}</ul>
-      {(card.has_more || card.truncated) && <p className="jv-card-empty">{card.has_more ? "More schedules exist. Ask Agora to show the next page." : "Older finished schedules aren't counted here."}</p>}
+      {(card.has_more || card.truncated) && <p className="jv-card-empty">{card.has_more ? "More schedules exist. Ask Agorbis to show the next page." : "Older finished schedules aren't counted here."}</p>}
     </div>
   );
 }
@@ -529,7 +529,7 @@ export function JarvisCardView({ entry }: { entry: JarvisCardEntry }) {
     title="Hide this card" onClick={e => {
       const panel = e.currentTarget.closest(".jv-panel");
       dismissCardEntry(api, entry);
-      panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agora"]')?.focus();
+      panel?.querySelector<HTMLInputElement>('[aria-label="Ask Agorbis"]')?.focus();
     }}><Icon name="x" /></button>;
   if (card.kind === "draft") return <div className="jv-card-wrap">{close}<DraftCard entry={entry} card={card} /></div>;
   if (card.kind === "schedule_draft") return <div className="jv-card-wrap">{close}<ScheduleDraftCard entry={entry} card={card} /></div>;

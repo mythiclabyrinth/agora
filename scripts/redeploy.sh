@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Redeploy the Agora macOS desktop app without leaving duplicates behind.
+# Redeploy the Agorbis macOS desktop app without leaving duplicates behind.
 #
 # Why this exists: `tauri build` writes a bundle into target/release/bundle/macos
 # and macOS auto-registers it with LaunchServices. Copying another copy into
@@ -28,15 +28,15 @@ done
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DESKTOP_DIR="$REPO_ROOT/crates/agora-desktop"
-BUILD_APP="$REPO_ROOT/target/release/bundle/macos/Agora.app"
-INSTALLED_APP="/Applications/Agora.app"
+BUILD_APP="$REPO_ROOT/target/release/bundle/macos/Agorbis.app"
+INSTALLED_APP="/Applications/Agorbis.app"
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
-echo "==> Quitting any running Agora instance"
+echo "==> Quitting any running Agorbis instance"
 # Window-close is not enough; the app keeps running in the background.
-osascript -e 'quit app "Agora"' 2>/dev/null || true
+osascript -e 'tell application id "app.agora.desktop" to quit' 2>/dev/null || true
 sleep 2
-pkill -f 'Agora.app/Contents/MacOS/agora-desktop' 2>/dev/null || true
+pkill -f '/(Agorbis|Agora)\.app/Contents/MacOS/agora-desktop' 2>/dev/null || true
 sleep 1
 
 echo "==> Building the app bundle"
@@ -69,12 +69,20 @@ rm -rf "$INSTALLED_APP"
 ditto "$BUILD_APP" "$INSTALLED_APP"
 
 echo "==> Deduplicating LaunchServices registrations"
+# Remove both old copies after the replacement has been installed successfully.
+for legacy_app in "${BUILD_APP%/*}/Agora.app" "${INSTALLED_APP%/*}/Agora.app"; do
+  [[ -d "$legacy_app" && ! -L "$legacy_app" ]] || continue
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$legacy_app/Contents/Info.plist" 2>/dev/null)" == "app.agora.desktop" ]]; then
+    "$LSREG" -u "$legacy_app" 2>/dev/null || true
+    rm -rf "$legacy_app"
+  fi
+done
 # Drop the build-dir bundle so only the /Applications copy is registered.
 "$LSREG" -u "$BUILD_APP" 2>/dev/null || true
 "$LSREG" -f "$INSTALLED_APP"
 
-echo "==> Registered Agora bundles now:"
-"$LSREG" -dump 2>/dev/null | grep -iE "Agora\.app" | grep -i "path:" | sort -u || true
+echo "==> Registered Agorbis bundles now:"
+"$LSREG" -dump 2>/dev/null | grep -iE '(Agorbis|Agora)\.app' | grep -i "path:" | sort -u || true
 
 if [[ "$NO_OPEN" -eq 0 ]]; then
   echo "==> Launching $INSTALLED_APP"

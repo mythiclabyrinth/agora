@@ -14,7 +14,7 @@ export function WorkspaceSettings() {
   const value = name ?? instance.name ?? "";
   return <section className="workspace-settings">
     <div className="settings-section-heading"><span className="settings-section-icon"><Icon name="globe" /></span><div>
-      <h2>A name for your workspace</h2><p>Help people and linked services recognize this Agora.</p>
+      <h2>A name for your workspace</h2><p>Help people and linked services recognize this Agorbis.</p>
     </div></div>
     <form onSubmit={event => {
       event.preventDefault();

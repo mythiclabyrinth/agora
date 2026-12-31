@@ -1,6 +1,6 @@
-# Agora Mobile
+# Agorbis Mobile
 
-React Native (Expo) client for Agora on iOS and Android. It is a pure client
+React Native (Expo) client for Agorbis on iOS and Android. It is a pure client
 of a **headless `agora-server`** — the phone cannot host the hub the way the
 desktop app does (mobile OSes kill background processes), so run the server
 somewhere reachable (home server + Tailscale/VPN, or a VPS behind `wss://`)

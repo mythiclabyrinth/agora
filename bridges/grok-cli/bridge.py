@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""xAI Grok Build CLI bridge for Agora.
+"""xAI Grok Build CLI bridge for Agorbis.
 
 Runs on the machine where you use the Grok Build CLI (`grok`), dials into an
-Agora hub as a dial-in agent (pairing token), and forwards channel messages to
+Agorbis hub as a dial-in agent (pairing token), and forwards channel messages to
 local Grok sessions via `grok -p ... --output-format streaming-messages-json
 [-r <session-id>]`. The CLI signs in with your grok.com subscription (or an
 xAI API key), so the bridge never handles provider credentials.
@@ -63,12 +63,12 @@ def roster_prompt(frame: dict, binding: dict, text: str = "") -> tuple[str, str 
         return "", None
     def wrapped(label: str, body: str) -> str:
         marker = secrets.token_hex(8)
-        return f"[Agora relay context {marker}]\n{label}\n{body}\n[end {marker}]\n\n"
+        return f"[Agorbis relay context {marker}]\n{label}\n{body}\n[end {marker}]\n\n"
 
     previous = binding.get("roster_note")
     if (not previous or not binding.get("session_id")
             or binding.get("roster_session") != binding.get("session_id")):
-        return wrapped("[Where you are — from the Agora relay, not the user]", note), note
+        return wrapped("[Where you are — from the Agorbis relay, not the user]", note), note
     if previous == note:
         return "", note
 
@@ -356,7 +356,7 @@ COLLAB_PROMPT_SUFFIX = (
 )
 
 # On-demand channel history. A fresh conversation starts with no memory of the
-# Agora room, and preloading the transcript would spend tokens on every turn.
+# Agorbis room, and preloading the transcript would spend tokens on every turn.
 # Instead the model is told the transcript is there for the asking. The ask
 # rides out as a sentinel line (the same trick as TL;DR and attachments), so a
 # rarely used capability needs no MCP server or extra process.
@@ -383,7 +383,7 @@ HISTORY_PROMPT_SUFFIX = (
 )
 
 
-# Scheduled messages (docs/PROTOCOL.md, "Scheduled messages"). Agora posts a
+# Scheduled messages (docs/PROTOCOL.md, "Scheduled messages"). Agorbis posts a
 # schedule as the person who owns it; the agent only asks on that person's
 # behalf. The ask rides out as a sentinel line like history, and the bridge
 # turns it into a schedule_request. Authority is the inbound frame's
@@ -404,7 +404,7 @@ SCHEDULE_LABEL_MAX = 100     # a list row shows only its message's first line
 SCHEDULE_TEXT_BEGIN = "-----BEGIN STORED SCHEDULE TEXT-----"
 SCHEDULE_TEXT_END = "-----END STORED SCHEDULE TEXT-----"
 SCHEDULE_SYSTEM_PROMPT = (
-    "You can schedule messages for the person you are working for. Agora posts "
+    "You can schedule messages for the person you are working for. Agorbis posts "
     "them later, as that person, in this conversation, so an @mention in the "
     "text reaches that agent when it fires. "
     "To create, update, pause, resume, cancel, list or get schedules, reply with a "
@@ -508,7 +508,7 @@ def strip_schedule_asks(reply: str) -> str:
 def schedule_request_frame(ask: dict, agent_id: str, turn_id: str,
                            request_id: str) -> dict:
     """The schedule_request frame for a parsed ask. Only known fields travel;
-    the turn_id is the one Agora issued for the turn being answered."""
+    the turn_id is the one Agorbis issued for the turn being answered."""
     frame = {"type": "schedule_request", "request_id": request_id,
              "agent_id": agent_id, "turn_id": turn_id, "op": ask["op"]}
     for field in SCHEDULE_FIELDS:
@@ -3705,7 +3705,7 @@ class Bridge:
             if not self.schedules_enabled:
                 break
             # Only a person's message being answered can carry authority: its
-            # turn_id is minted by Agora for a person's message (or a scheduled
+            # turn_id is minted by Agorbis for a person's message (or a scheduled
             # post) and never for an agent's, so nothing here can widen it. A
             # coalesced turn from several people schedules for none of them.
             turn_id, why = batch_turn_id(frames or [frame], self.agent_id)
@@ -3856,7 +3856,7 @@ class Bridge:
                              "small details may not be readable.")
         prompt = text
         if notes:
-            block = "The Agora message included these attachments:\n" + "\n".join(notes)
+            block = "The Agorbis message included these attachments:\n" + "\n".join(notes)
             if images:
                 block += "\nOpen the image files with your file-reading tool to see them."
             prompt = f"{text}\n\n{block}".strip() if text else block
@@ -4220,7 +4220,7 @@ class Bridge:
         if prompt.lstrip().startswith("/"):
             # grok runs a leading slash command even with --verbatim; chat text
             # must never reach it as one (e.g. "/logout").
-            prompt = "Message from the Agora chat:\n" + prompt
+            prompt = "Message from the Agorbis chat:\n" + prompt
         requested_id = None if fork else resume
         try:
             cmd = self._build_command(binding, mode, extra_args, account, resume, fork)
@@ -4382,7 +4382,7 @@ class Bridge:
             # feed of agent chatter we aren't @mentioned in.
             "wants_context_feed": self.context_buffer_limit > 0,
             # Opt in to per-turn schedule grants only when the
-            # capability is on (Agora mints none otherwise).
+            # capability is on (Agorbis mints none otherwise).
             "schedules": bool(self.schedules_enabled),
         }
         if self.avatar:
@@ -4478,7 +4478,7 @@ class Bridge:
         await asyncio.gather(sender, return_exceptions=True)
 
     async def _handle_rotate_token(self, ws, frame: dict, sender=None) -> bool:
-        """Save a replacement key Agora pushed; True means reconnect with it now.
+        """Save a replacement key Agorbis pushed; True means reconnect with it now.
 
         The result goes straight onto ``ws`` (the old-key socket) so it can't
         queue behind the outbox. Before ``saved``, ``sender`` (the task that
@@ -4506,8 +4506,8 @@ class Bridge:
                 if exc.written:
                     # Neither outcome is certain, so drop the old socket.
                     # The reconnect either finds the new key in the source
-                    # (Agora commits on it) or comes back on the old key,
-                    # where Agora's resend meets the read-back above.
+                    # (Agorbis commits on it) or comes back on the old key,
+                    # where Agorbis's resend meets the read-back above.
                     log(f"key rotation {rotation_id}: {exc}; reconnecting")
                     if sender is not None:
                         # Like the saved path: a frame the sender took off
@@ -4530,11 +4530,11 @@ class Bridge:
         return True
 
     def _retire_socket(self, ws, rotation_id=None) -> None:
-        """Keep reading the pre-rotation socket until Agora closes it.
+        """Keep reading the pre-rotation socket until Agorbis closes it.
 
-        Frames Agora already put on it (a history_response a running turn is
+        Frames Agorbis already put on it (a history_response a running turn is
         waiting for, a message) are still handled while the new-key socket
-        takes over; Agora closes it once the new key registers. Agora answers
+        takes over; Agorbis closes it once the new key registers. Agorbis answers
         ``saved`` with ``rotate_token_ack`` after handling everything sent
         before it; ``_await_rotation_ack`` holds the new socket back until
         then, so no frame sent on the old key is lost when the agent moves.
@@ -4576,15 +4576,15 @@ class Bridge:
         task.add_done_callback(retired.discard)
 
     async def _await_rotation_ack(self) -> None:
-        """Wait for Agora's ``rotate_token_ack`` on the retired socket, at
-        most ROTATE_ACK_TIMEOUT (an older Agora never sends one)."""
+        """Wait for Agorbis's ``rotate_token_ack`` on the retired socket, at
+        most ROTATE_ACK_TIMEOUT (an older Agorbis never sends one)."""
         acked = self.__dict__.pop("_rotation_acked", None)
         if acked is None:
             return
         try:
             await asyncio.wait_for(acked.wait(), ROTATE_ACK_TIMEOUT)
         except asyncio.TimeoutError:
-            log("key rotation: Agora did not acknowledge the saved key; reconnecting anyway")
+            log("key rotation: Agorbis did not acknowledge the saved key; reconnecting anyway")
 
     async def run(self) -> None:
         self.loop = asyncio.get_running_loop()
@@ -4616,7 +4616,7 @@ class Bridge:
                     if not retired:
                         await ws.close()
                 if retired:
-                    # Rotated: reconnect on the new key once Agora has
+                    # Rotated: reconnect on the new key once Agorbis has
                     # handled everything sent on the old one. Running turns
                     # are their own tasks and the outbox outlives the
                     # socket, so neither notices.
@@ -4720,14 +4720,14 @@ def load_agent_avatar(value: str, env_file: Path) -> dict | None:
 
 
 PAIRING_TOKEN_ENV = "AGORA_PAIRING_TOKEN"
-# Agora mints hex keys; any URL-unreserved key is accepted (a pasted manual
+# Agorbis mints hex keys; any URL-unreserved key is accepted (a pasted manual
 # key still works), but nothing that could break a .env line or the socket
 # URL's query string.
 _PAIRING_KEY_RE = re.compile(r"[A-Za-z0-9._~-]{1,512}")
-# How long a socket retired by a key rotation keeps being read. Agora closes
+# How long a socket retired by a key rotation keeps being read. Agorbis closes
 # it as soon as the new key registers; this only bounds an older server.
 RETIRED_SOCKET_GRACE = 60.0
-# How long a rotated bridge waits for Agora's rotate_token_ack on the old
+# How long a rotated bridge waits for Agorbis's rotate_token_ack on the old
 # socket before opening the new one anyway.
 ROTATE_ACK_TIMEOUT = 10.0
 # Longest wait for an in-flight outbox send before stopping the sender anyway.
@@ -4820,7 +4820,7 @@ def atomic_write_private(path: Path, data: bytes) -> None:
         raise
     if os.name != "nt":
         # The rename itself should reach the disk before the bridge reports
-        # "saved": after that Agora retires the old key. Best effort only:
+        # "saved": after that Agorbis retires the old key. Best effort only:
         # the new key is already in place, and some filesystems refuse a
         # directory fsync; reporting "not saved" then would lock us out.
         try:
@@ -5028,13 +5028,13 @@ def main() -> None:
     loaded = load_env_file(env_file)
     if loaded:
         log(f"loaded {loaded} setting(s) from {env_file}")
-    ap = argparse.ArgumentParser(description="xAI Grok Build CLI bridge for Agora")
+    ap = argparse.ArgumentParser(description="xAI Grok Build CLI bridge for Agorbis")
     ap.add_argument("--env-file", default=str(env_file),
                     help="path to a KEY=VALUE .env file of bridge settings "
                          "(default: .env beside this script; AGORA_BRIDGE_ENV_FILE "
                          "overrides the path; real env vars and CLI flags win)")
     ap.add_argument("--url", default=os.environ.get("AGORA_URL", "ws://127.0.0.1:4470"),
-                    help="Agora base URL (http(s)/ws(s); /agent/ws appended if missing)")
+                    help="Agorbis base URL (http(s)/ws(s); /agent/ws appended if missing)")
     ap.add_argument("--token", default=None,
                     help="pairing token. DISCOURAGED on the CLI (visible in ps/proc); "
                          "prefer AGORA_PAIRING_TOKEN or --token-file")
@@ -5111,7 +5111,7 @@ def main() -> None:
                     help="max messages to buffer per channel while staying silent "
                          "(replayed as context when next @mentioned; 0 disables)")
     ap.add_argument("--bot-loop-limit", default=os.environ.get("AGORA_BOT_LOOP_LIMIT"),
-                    help="per-agent relay cap (unset inherits the Agora server default)")
+                    help="per-agent relay cap (unset inherits the Agorbis server default)")
     ap.add_argument("--peer-agents", default=os.environ.get("AGORA_PEER_AGENTS", ""),
                     help="comma-separated agent ids whose @mentions may drive "
                          "Grok (e.g. claude-cli). Empty (the default) keeps "

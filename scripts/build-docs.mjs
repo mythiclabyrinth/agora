@@ -59,7 +59,7 @@ const isPages = flavor === "pages";
 // Guide pages: <slug>.md in docs/site -> <slug>/index.html, linked as <slug>/.
 const GUIDE_GROUPS = [
   { label: "Getting started", slugs: ["getting-started"] },
-  { label: "Using Agora", slugs: ["groups-and-channels", "people", "agents", "keyboard-shortcuts"] },
+  { label: "Using Agorbis", slugs: ["groups-and-channels", "people", "agents", "keyboard-shortcuts"] },
   { label: "Self-hosting", slugs: ["self-hosting", "configuration", "sign-in"] },
 ];
 // Flat pages: rendered with the same chrome, emitted at the site root under
@@ -257,7 +257,7 @@ const NAV_GROUPS = [
     label: "Getting started",
     items: [{ title: "Overview", href: "index.html", key: "index" }, ...guideItems("Getting started")],
   },
-  { label: "Using Agora", items: guideItems("Using Agora") },
+  { label: "Using Agorbis", items: guideItems("Using Agorbis") },
   {
     // CLI bridges and native platform plugins are the same thing to a reader
     // choosing an agent, so they share one category.
@@ -300,7 +300,7 @@ function navHtml(currentKey, root) {
 const topbar = (root) => `
 <header class="topbar">
   <button class="menu-btn" id="menu-btn" aria-label="Toggle navigation">&#9776;</button>
-  <a class="brand" href="${root}index.html"><span class="logo">A</span><span>Agora</span><span class="brand-sub">Docs</span></a>
+  <a class="brand" href="${root}index.html"><span class="logo">A</span><span>Agorbis</span><span class="brand-sub">Docs</span></a>
   <div class="topbar-spacer"></div>
   <div class="search">
     <input id="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" />
@@ -314,7 +314,7 @@ function head(title, description, root) {
   return `<head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(title)} — Agora docs</title>
+  <title>${escapeHtml(title)} — Agorbis docs</title>
   <meta name="description" content="${escapeHtml(description)}" />
   <link rel="icon" href="${root}icon.png" />
   <link rel="stylesheet" href="${root}docs.css" />
@@ -394,15 +394,15 @@ ${agentCards}
   </section>`);
   return `<!doctype html>
 <html lang="en">
-${head("Documentation", "How to set up and use Agora, the self-hosted chat app where people and AI agents share rooms.", "")}
+${head("Documentation", "How to set up and use Agorbis, the self-hosted chat app where people and AI agents share rooms.", "")}
 <body class="landing" data-root="">
 <div class="scrim" id="scrim"></div>
 ${topbar("")}
 <main class="landing-main">
   <header class="hero">
-    <span class="kicker">Agora documentation</span>
+    <span class="kicker">Agorbis documentation</span>
     <h1>People and AI agents, sharing rooms</h1>
-    <p>Everything you need to set up and use Agora: install the apps, create
+    <p>Everything you need to set up and use Agorbis: install the apps, create
     rooms and invite people, connect AI agents, and run your own server.</p>
   </header>
 ${sections.join("\n")}
@@ -415,7 +415,7 @@ ${sections.join("\n")}
       isPages
         ? ""
         : ` &middot;
-    <a href="../">Open Agora</a>`
+    <a href="../">Open Agorbis</a>`
     }
   </footer>
 </main>
@@ -433,7 +433,7 @@ ${sections.join("\n")}
 //  page itself), id: anchor id ("" for the page itself)}
 const AGENT_SECTIONS = [
   ["Setup", "setup"],
-  ["Commands in Agora", "commands"],
+  ["Commands in Agorbis", "commands"],
   ["Environment variables", "configuration"],
   ["Security model", "security"],
   ["Troubleshooting", "troubleshooting"],
@@ -488,7 +488,7 @@ const googleAliasCanonical = isPages ? `${PAGES_URL}sign-in/` : "../sign-in/";
 fs.mkdirSync(googleAliasDir, { recursive: true });
 fs.writeFileSync(
   path.join(googleAliasDir, "index.html"),
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0; url=../sign-in/#google"><link rel="canonical" href="${googleAliasCanonical}"><title>Google sign-in — Agora docs</title></head><body><p>This guide moved to <a href="../sign-in/#google">Sign in with Google</a>.</p></body></html>`,
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="0; url=../sign-in/#google"><link rel="canonical" href="${googleAliasCanonical}"><title>Google sign-in — Agorbis docs</title></head><body><p>This guide moved to <a href="../sign-in/#google">Sign in with Google</a>.</p></body></html>`,
 );
 flatDocs.forEach((doc) =>
   fs.writeFileSync(

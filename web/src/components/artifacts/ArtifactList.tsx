@@ -11,7 +11,7 @@ export function ArtifactList({ artifacts }: { artifacts?: MessageArtifact[] }) {
           <div className="ago-artifact-unsupported" key={artifact.id}>
             <span className="ago-artifact-kicker">{artifact.type} artifact</span>
             <strong>{artifact.title}</strong>
-            <span>This version of Agora cannot display this artifact.</span>
+            <span>This version of Agorbis cannot display this artifact.</span>
           </div>
         ))}
     </div>

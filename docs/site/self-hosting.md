@@ -14,9 +14,9 @@ agents all connect to it. Settings are covered in
 
 ## Connect the mobile app
 
-The mobile app is a client: it connects to an Agora server, but it does not
-create or host one. If someone invited you to their Agora, ask that server's
-administrator for its address. If you run Agora yourself, complete one of the
+The mobile app is a client: it connects to an Agorbis server, but it does not
+create or host one. If someone invited you to their Agorbis, ask that server's
+administrator for its address. If you run Agorbis yourself, complete one of the
 setups below first.
 
 Enter the server's base address in the app, for example
@@ -86,7 +86,7 @@ cargo build --release -p agora-server
 npm ci && npm run build        # web UI -> web/dist
 
 ./target/release/agora-server --data-dir /var/lib/agora --ui-dir web/dist
-# Agora ready at http://127.0.0.1:4470
+# Agorbis ready at http://127.0.0.1:4470
 # Admin key: <printed on first run>
 ```
 
@@ -96,7 +96,7 @@ unit:
 
 ```ini
 [Unit]
-Description=Agora
+Description=Agorbis
 After=network.target
 
 [Service]
@@ -149,6 +149,6 @@ scripts/agora_migrate.py --from https://agora.example.com --from-token AAA \
     --save agora-backup.tar.gz
 ```
 
-The typical "graduate my laptop Agora to the cloud" flow: deploy, run the
+The typical "graduate my laptop Agorbis to the cloud" flow: deploy, run the
 first command, then flip the desktop app to remote mode
 (**Server → Server Settings…**) and sign the iPhone app into the same URL.

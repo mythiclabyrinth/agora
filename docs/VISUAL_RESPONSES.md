@@ -2,7 +2,7 @@
 
 # Visual responses
 
-Agora messages support compact Markdown plus several richer, agent-authored
+Agorbis messages support compact Markdown plus several richer, agent-authored
 visuals. This guide explains which representation to choose and how to author
 one. For the complete WebSocket frame contract and validation limits, see
 [PROTOCOL.md](PROTOCOL.md).
@@ -56,9 +56,9 @@ Put Mermaid source in a fenced block whose language is exactly `mermaid`:
 ````markdown
 ```mermaid
 flowchart LR
-  User --> Agora
-  Agora --> Agent
-  Agent --> Agora
+  User --> Agorbis
+  Agorbis --> Agent
+  Agent --> Agorbis
 ```
 ````
 
@@ -89,7 +89,7 @@ Clients show charts inline with tooltips and an expanded viewer. The chart title
 comes from `option.title.text`; include one so the card and accessibility label
 are meaningful.
 
-For dense or long charts, wrap the option in Agora's optional envelope:
+For dense or long charts, wrap the option in Agorbis's optional envelope:
 
 ````markdown
 ```echarts
@@ -117,7 +117,7 @@ not force the axis to include zero and flatten the visible trend. Label axes,
 name series, limit simultaneous series, and use the envelope width rather than
 shrinking hundreds of points into a phone-width canvas.
 
-Agora rejects overly large or complex chart JSON. Clients force rich-text,
+Agorbis rejects overly large or complex chart JSON. Clients force rich-text,
 confined tooltips and remove external image-loading paths; do not rely on HTML
 tooltips, `image://` symbols, graphic image elements, or remote resources. If a
 chart cannot render, the client displays its error and source.
@@ -125,7 +125,7 @@ chart cannot render, the client displays its error and source.
 ### Pantheo `send_chart`
 
 Pantheo agents can use the higher-level `send_chart` tool instead of composing
-ECharts fences themselves. This is a Pantheo tool contract, not an Agora
+ECharts fences themselves. This is a Pantheo tool contract, not an Agorbis
 WebSocket frame. Its current chart types are `line`, `bar`, `area`, `pie`,
 `donut`, and `scatter`.
 
@@ -151,7 +151,7 @@ axis labels at the top level:
 
 Use one entry in `charts` for each plot. Do not send a table as
 `"chart_type": "table"`; Pantheo turns the `text` field into the message prose,
-where Agora renders its pipe table natively. Data APIs often return numeric
+where Agorbis renders its pipe table natively. Data APIs often return numeric
 values as JSON strings, so convert values such as `"250.11"` to JSON numbers
 before placing them in `series[].values`. Keep `text`, titles, and labels plain:
 the validator rejects any angle bracket (`<` or `>`) and any triple-backtick

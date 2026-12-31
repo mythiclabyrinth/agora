@@ -43,7 +43,7 @@ export function PeoplePane() {
           <button className="btn sm" aria-label="Close people" onClick={() => ui.openPanel(null)}><Icon name="x" /></button>
         </div>
         <div className="conn-body">
-          <h4>Users <span className="dim">— everyone with an account on this Agora</span></h4>
+          <h4>Users <span className="dim">— everyone with an account on this Agorbis</span></h4>
           <div className="directory-toolbar">
             <label className="directory-search"><Icon name="search" />
               <input type="search" aria-label="Search people" placeholder="Find someone by name or email…" value={search} onChange={event => setSearch(event.target.value)} />
@@ -118,7 +118,7 @@ export function PeoplePane() {
               });
             }}>Invite</button>
           </div>
-          <p className="conn-hint">No email is sent — share the address of this Agora yourself.
+          <p className="conn-hint">No email is sent — share the address of this Agorbis yourself.
             The account is created when they first sign in; add them to groups from each
             group's <b>Members</b> panel.</p>
 

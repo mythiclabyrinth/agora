@@ -38,7 +38,7 @@ export function safeFileName(name: string | undefined, index: number): string {
 }
 
 /**
- * Fetch an attachment Agora did not inline. Redirects are refused rather than
+ * Fetch an attachment Agorbis did not inline. Redirects are refused rather than
  * followed: the pairing token is a bearer credential and a redirect could aim
  * it at another host. The cap is enforced while reading because a hostile
  * `content-length` proves nothing.
@@ -54,9 +54,9 @@ export async function fetchAgoraFile(
     redirect: "manual",
   });
   if (response.status >= 300 && response.status < 400) {
-    throw new Error("Agora file route redirected; refusing to forward the pairing token");
+    throw new Error("Agorbis file route redirected; refusing to forward the pairing token");
   }
-  if (!response.ok) throw new Error(`Agora file route returned ${response.status}`);
+  if (!response.ok) throw new Error(`Agorbis file route returned ${response.status}`);
   const declared = Number(response.headers.get("content-length") ?? Number.NaN);
   if (Number.isFinite(declared) && declared > limitBytes) {
     throw new Error("attachment exceeds the configured file size limit");
@@ -115,9 +115,9 @@ export async function localizeAttachments(params: {
         const url = resolveFileUrl(params.socketUrl, String(attachment.id), params.agentId);
         bytes = await fetchFile(url, params.limitBytes);
       } else {
-        // Older Agora hubs omit the id for oversized attachments. Say so rather
+        // Older Agorbis hubs omit the id for oversized attachments. Say so rather
         // than silently handing the agent a message with a hole in it.
-        unavailable.push(`${name} (not retrievable from this Agora server)`);
+        unavailable.push(`${name} (not retrievable from this Agorbis server)`);
         continue;
       }
       const path = join(params.directory, `${randomUUID()}-${name}`);

@@ -1,6 +1,6 @@
 # Antigravity CLI bridge security
 
-This bridge allows Agora messages to cause an AI agent to read files, edit code,
+This bridge allows Agorbis messages to cause an AI agent to read files, edit code,
 and run commands on the bridge host. Treat membership in a channel containing
 Antigravity as access to that host within the configured restrictions.
 
@@ -17,7 +17,7 @@ Antigravity as access to that host within the configured restrictions.
   unrestricted as well. It is refused unless the
   bridge starts with `ANTIGRAVITY_ALLOW_FORCE=1`, and a saved force binding
   falls back to `agent` if the bridge restarts without it. Do not enable it on
-  a shared Agora unless every channel member is trusted.
+  a shared Agorbis unless every channel member is trusted.
 - Configure narrow `ANTIGRAVITY_ALLOWED_ROOTS`. The bridge resolves paths
   before accepting `/new` or `/worktree`, including symlinks and `..`. When
   roots are configured, `/use` only moves a binding into a conversation's
@@ -29,7 +29,7 @@ Antigravity as access to that host within the configured restrictions.
   invokes agy's `/compact` and `/usage`.
 - Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file
   and use `wss://` remotely. If a key may have leaked, revoke it or use
-  **Rotate manually** on the agent's **Access key** card in Agora: an
+  **Rotate manually** on the agent's **Access key** card in Agorbis: an
   automatic rotation keeps the old key valid until it completes.
 - On rotation the bridge saves the new key into the token file or the loaded
   `.env` it came from (atomic replace, read back, restored on failure where
@@ -45,7 +45,7 @@ Antigravity as access to that host within the configured restrictions.
   when untrusted text can reach it.
 - Inbound attachments are written to a fresh temporary directory with
   sanitized file names, added to the workspace with `--add-dir` for that run
-  only, and deleted afterwards. Large files are fetched from Agora with the
+  only, and deleted afterwards. Large files are fetched from Agorbis with the
   pairing token and no redirects, and must match their advertised size.
 - A model can request a local image upload with the attachment sentinel,
   including after prompt injection from an untrusted channel message.
@@ -57,7 +57,7 @@ Antigravity as access to that host within the configured restrictions.
   dedicated Google account or host for stronger isolation.
 - The Google sign-in stays with `agy` on the bridge machine; the bridge never
   reads or forwards it. Usage reports send only quota percentages and reset
-  times to Agora.
+  times to Agorbis.
 - Other agents cannot drive Antigravity by default. `AGORA_PEER_AGENTS` is an
   explicit allowlist and should remain empty unless agent collaboration is
   intentional.

@@ -108,7 +108,7 @@ describe("AgoraClient", () => {
     await client.stop();
   });
 
-  it("fails a post that Agora rejects instead of reporting it delivered", async () => {
+  it("fails a post that Agorbis rejects instead of reporting it delivered", async () => {
     const { client, sockets } = createClient({ ackGraceMs: 200 });
     client.start();
     sockets[0]!.emitOpen();

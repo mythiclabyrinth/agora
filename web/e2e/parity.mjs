@@ -1,4 +1,4 @@
-/* Regression harness: drives the Agora web UI (served from web/dist)
+/* Regression harness: drives the Agorbis web UI (served from web/dist)
    through its core flows with selector-only Playwright.
 
    Usage:
@@ -121,7 +121,7 @@ async function seedDeepHistory(g) {
   }
   const named = await api(`/api/channels/${deep.id}/messages`, { text: "/new ~/Coding/Projects/agora" });
   await api(`/api/channels/${deep.id}/messages`, { text: "a reply", thread_id: named.id });
-  await api(`/api/threads/${named.id}`, { alias: "Agora history paging" }, "PATCH");
+  await api(`/api/threads/${named.id}`, { alias: "Agorbis history paging" }, "PATCH");
   // Same text, no name — the pair is the point.
   const plain = await api(`/api/channels/${deep.id}/messages`, { text: "/new ~/Coding/Projects/agora" });
   await api(`/api/channels/${deep.id}/messages`, { text: "a reply", thread_id: plain.id });
@@ -424,7 +424,7 @@ async function main() {
     await page.locator("#btn-connections").click();
     const sourceRow=page.locator("#conn-panel .agent-source-card",{hasText:"Parity Agent"});
     await sourceRow.locator("button",{hasText:"Manage access"}).click();
-    await page.locator("#conn-panel",{hasText:"Everyone on this Agora can start a direct message"}).waitFor();
+    await page.locator("#conn-panel",{hasText:"Everyone on this Agorbis can start a direct message"}).waitFor();
     const publicSwitch = page.locator('#conn-panel [role="switch"][aria-label="Public agent direct messages"]');
     if (await publicSwitch.count() !== 1) throw new Error("Public DM policy is not exposed as a switch");
     await page.locator("#conn-panel .conn-head button").last().click();
@@ -485,7 +485,7 @@ async function main() {
     const named = page.locator("#ago-log .bubble", { has: page.locator(".ago-thread-alias") }).first();
     await named.waitFor({ timeout: 8000 });
     const label = named.locator(".ago-thread-alias");
-    if ((await label.innerText()).trim() !== "Agora history paging") {
+    if ((await label.innerText()).trim() !== "Agorbis history paging") {
       throw new Error(`unexpected thread name: ${await label.innerText()}`);
     }
     if (!(await named.locator(".ago-bubble-foot .ago-thread-alias").count())) {
@@ -506,7 +506,7 @@ async function main() {
     await named.getByRole("button", { name: "Details", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Message info" });
     await dialog.waitFor();
-    if (!(await dialog.getByText("Agora history paging", { exact: true }).count())) {
+    if (!(await dialog.getByText("Agorbis history paging", { exact: true }).count())) {
       throw new Error("message info omitted the thread name");
     }
     const repliesRow = dialog.locator(".ago-message-info-row", {

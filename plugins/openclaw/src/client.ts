@@ -26,7 +26,7 @@ export type AgoraClientOptions = {
   warn?: (message: string) => void;
   /**
    * How long a `post` waits for a correlated rejection before it is reported
-   * as delivered. Agora never acks success, so this window is the only thing
+   * as delivered. Agorbis never acks success, so this window is the only thing
    * standing between a refused post and silent message loss.
    */
   ackGraceMs?: number;
@@ -73,7 +73,7 @@ export class AgoraClient {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     await this.clearAllTyping();
-    this.failPending("agora channel stopped");
+    this.failPending("Agorbis channel stopped");
     const socket = this.socket;
     this.socket = null;
     socket?.close();
@@ -123,7 +123,7 @@ export class AgoraClient {
     socket.on("close", (code, reason) => {
       this.socket = null;
       this.typing.clear();
-      this.failPending(`agora connection closed (${code})`);
+      this.failPending(`Agorbis connection closed (${code})`);
       this.options.onDisconnected?.(reason.toString() || String(code));
       this.scheduleReconnect(`closed with ${code}`);
     });
@@ -163,7 +163,7 @@ export class AgoraClient {
   }
 
   private settleError(frame: AgoraErrorFrame): void {
-    const message = frame.error || "Agora rejected the frame";
+    const message = frame.error || "Agorbis rejected the frame";
     const requestId = frame.request_id;
     const pending = requestId ? this.pending.get(requestId) : undefined;
     if (!pending) {
@@ -203,7 +203,7 @@ export class AgoraClient {
 
   /**
    * Post a message. Resolves with the request id once the ack grace window has
-   * passed without a rejection; rejects if Agora refuses the frame.
+   * passed without a rejection; rejects if Agorbis refuses the frame.
    */
   async post(params: {
     channelId: string;
@@ -247,8 +247,8 @@ export class AgoraClient {
       throw error;
     }
     await settled;
-    // Agora has no success ack, so this is the client request id, not a stored
-    // Agora message id and must not be used as a reaction target.
+    // Agorbis has no success ack, so this is the client request id, not a stored
+    // Agorbis message id and must not be used as a reaction target.
     return requestId;
   }
 

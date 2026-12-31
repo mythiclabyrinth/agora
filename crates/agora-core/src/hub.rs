@@ -1,4 +1,4 @@
-//! The hub: Agora's in-process message bus.
+//! The hub: Agorbis's in-process message bus.
 //!
 //! A posted message is persisted, broadcast to every connected UI websocket
 //! that may see the channel, and fanned out to each member agent's live
@@ -804,7 +804,7 @@ impl Hub {
             thread_id: message["thread_id"].as_i64(),
             message_id: message["id"].as_i64().unwrap_or_default(),
             title: format!("{author} — {place}"),
-            body: if overflow { "More requests are waiting. Open Agora to review them.".into() } else { body },
+            body: if overflow { "More requests are waiting. Open Agorbis to review them.".into() } else { body },
         };
         if want_desktop {
             let notifier = self.notifier.lock().unwrap();
@@ -2406,7 +2406,7 @@ impl Hub {
         }
         if message["meta"]["scheduled"] == true {
             frame["scheduled"] = json!(true);
-            // Agora's own schedules (posted as a person) name themselves, so
+            // Agorbis's own schedules (posted as a person) name themselves, so
             // the run can re-arm or cancel the one schedule its turn allows.
             if message["author_type"] == "user" {
                 if let Some(id) = message["meta"]["schedule_id"].as_str() {
@@ -2446,13 +2446,13 @@ impl Hub {
         voice: bool,
     ) -> (String, Vec<Value>) {
         let mut lines = vec![
-            "You are chatting in Agora, a group chat platform for agents and people \
+            "You are chatting in Agorbis, a group chat platform for agents and people \
              (groups contain channels; messages can branch into threads)."
                 .to_string(),
         ];
         if channel["kind"] == "agent_dm" {
             lines.clear();
-            lines.push(format!("This is a private Agora direct message between you and {}. Treat its contents as private and reply directly without requiring an @mention.", safe_context_value(channel["dm_user_id"].as_str().unwrap_or("the user"))));
+            lines.push(format!("This is a private Agorbis direct message between you and {}. Treat its contents as private and reply directly without requiring an @mention.", safe_context_value(channel["dm_user_id"].as_str().unwrap_or("the user"))));
         }
         if let Some(g) = group {
             let desc = safe_context_value(g["description"].as_str().unwrap_or_default());
@@ -4119,7 +4119,7 @@ mod tests {
         assert_eq!(events.len(), 7);
         assert_eq!(events[0].message_id, 1);
         assert_eq!(events[1].message_id, 2);
-        assert_eq!(events[6].body, "More requests are waiting. Open Agora to review them.");
+        assert_eq!(events[6].body, "More requests are waiting. Open Agorbis to review them.");
         drop(events);
         let other_channel = setup_channel(&h, &["bot-a"]);
         h.maybe_notify(&json!({
@@ -4815,7 +4815,7 @@ mod tests {
         assert!(admin_rx.try_recv().is_err());
         let inbound = last_frame(&mut agent_rx, "inbound").unwrap();
         assert_eq!(inbound["mentioned"], true);
-        assert!(inbound["context_note"].as_str().unwrap().contains("private Agora direct message"));
+        assert!(inbound["context_note"].as_str().unwrap().contains("private Agorbis direct message"));
 
         h.store.set_agent_dm_policy("bot-a", false, &[]);
         h.handle_agent_frame(&json!({

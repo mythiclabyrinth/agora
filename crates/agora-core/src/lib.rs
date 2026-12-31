@@ -1,4 +1,4 @@
-//! agora-core: the embeddable Agora hub.
+//! agora-core: the embeddable Agorbis hub.
 //!
 //! One crate, two consumers: the Tauri desktop app embeds it in-process, and
 //! `agora-server` runs it headless (for a VPS, so mobile clients can reach
@@ -182,7 +182,7 @@ pub async fn run(data_dir: PathBuf, ui_dir: Option<PathBuf>) -> anyhow::Result<A
     // reverse proxy. Loopback has no wire to sniff, so stay quiet there.
     if !bound.ip().is_loopback() {
         tracing::warn!(
-            "Agora is bound to {bound} (not loopback): reachable off-host in cleartext. \
+            "Agorbis is bound to {bound} (not loopback): reachable off-host in cleartext. \
              Put it behind a firewall and a TLS reverse proxy (see docs/DEPLOYMENT.md)."
         );
     }
@@ -194,7 +194,7 @@ pub async fn run(data_dir: PathBuf, ui_dir: Option<PathBuf>) -> anyhow::Result<A
             tracing::error!("server stopped: {e}");
         }
     });
-    tracing::info!("Agora listening on http://{bound}");
+    tracing::info!("Agorbis listening on http://{bound}");
     Ok(App { state, addr: bound })
 }
 

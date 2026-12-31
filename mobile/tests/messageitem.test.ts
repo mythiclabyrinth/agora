@@ -166,7 +166,7 @@ test("a long hold never opens the thread when released", () => {
 
 test("tapping a nested link does not open the thread", () => {
   const onOpenThread = jest.fn();
-  const tree = render(message("Visit [Agora](https://example.com)"), undefined, onOpenThread);
+  const tree = render(message("Visit [Agorbis](https://example.com)"), undefined, onOpenThread);
   const link = tree.root.find((node) => node.type === Text && node.props.style?.textDecorationLine === "underline");
   const stopPropagation = jest.fn();
   act(() => link.props.onPress({ stopPropagation }));
@@ -219,7 +219,7 @@ test("only bubbles with a thread footer get a minimum width", () => {
     .filter((w): w is number => typeof w === "number" && w > 0);
   expect(minWidths(message("no replies"))).toHaveLength(0);
   const plain = minWidths({ ...message("/new"), reply_count: 3, last_reply_ts: 1_700_000_100 });
-  const named = minWidths({ ...message("/new"), alias: "Agora voice mode", reply_count: 3, last_reply_ts: 1_700_000_100 });
+  const named = minWidths({ ...message("/new"), alias: "Agorbis voice mode", reply_count: 3, last_reply_ts: 1_700_000_100 });
   expect(plain).toHaveLength(1);
   expect(named).toHaveLength(1);
   expect(named[0]).toBeGreaterThan(plain[0]);

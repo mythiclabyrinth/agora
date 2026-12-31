@@ -348,10 +348,10 @@ pub struct ToolTurn {
 }
 
 /// Transcript-item key for [`ToolTurn::replay`]. Leading underscore: private
-/// to Agora, never sent to a Responses endpoint.
+/// to Agorbis, never sent to a Responses endpoint.
 pub const REPLAY_KEY: &str = "_replay";
 
-/// Transcript items as a Responses `input`: drops Agora-private `_…` keys,
+/// Transcript items as a Responses `input`: drops Agorbis-private `_…` keys,
 /// which the endpoint would reject as unknown parameters.
 fn responses_input(input: &[Value]) -> Vec<Value> {
     input

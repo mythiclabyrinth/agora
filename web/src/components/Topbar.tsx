@@ -16,11 +16,11 @@ function ServerBadge() {
   const host = location.hostname;
   const local = host === "127.0.0.1" || host === "localhost" || host === "::1";
   useEffect(() => {
-    document.title = local ? "Agora — Local" : "Agora — " + host;
+    document.title = local ? "Agorbis — Local" : "Agorbis — " + host;
   }, [local, host]);
   return local ? (
     <div className="server-badge" id="server-badge"
-      title="This Agora runs on this computer — messages and data are stored here.">
+      title="This Agorbis runs on this computer — messages and data are stored here.">
       <span className="srv-dot local"></span>Local server
     </div>
   ) : (
@@ -77,7 +77,7 @@ export function Topbar() {
 
   return (
     <div ref={toolsRef} className={`topbar ${toolsOpen ? "tools-open" : ""}`}>
-      <div className="brand"><span className="brand-mark"><img src="/icon.png" alt="" /></span> Agora</div>
+      <div className="brand"><span className="brand-mark"><img src="/icon.png" alt="" /></span> Agorbis</div>
       <ServerBadge />
       <button className="workspace-search" aria-label="Search conversations" aria-keyshortcuts={ariaCombo(bindingFor("search", currentPlatform()), currentPlatform())} onClick={() => setSearchOpen(true)}>
         <Icon name="search" /><span>Search conversations</span><kbd>{searchKey || "Off"}</kbd>

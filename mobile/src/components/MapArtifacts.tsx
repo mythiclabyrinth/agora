@@ -542,7 +542,7 @@ export function ArtifactList({ artifacts }: { artifacts?: MessageArtifact[] }) {
             <Text style={styles.kicker}>{artifact.type} artifact</Text>
             <Text style={styles.title}>{artifact.title}</Text>
             <Text style={styles.dim}>
-              This version of Agora cannot display this artifact.
+              This version of Agorbis cannot display this artifact.
             </Text>
           </View>
         ),

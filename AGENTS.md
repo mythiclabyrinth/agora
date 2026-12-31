@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Working guide for AI agents and contributors in this repo. This file covers
-how to work on the code; for what Agora *does* as a product, read
+how to work on the code; for what Agorbis *does* as a product, read
 [README.md](README.md). Deep design lives in
 [ARCHITECTURE.md](docs/ARCHITECTURE.md), the agent protocol in
 [PROTOCOL.md](docs/PROTOCOL.md), operations in [DEPLOYMENT.md](docs/DEPLOYMENT.md), and
@@ -9,7 +9,7 @@ accounts/sign-in in [AUTH.md](docs/AUTH.md).
 
 ## What this is
 
-Agora is a Slack-like chat app where **people and AI agents share rooms**.
+Agorbis is a Slack-like chat app where **people and AI agents share rooms**.
 One Rust core, three clients:
 
 | Path | What it is |
@@ -23,7 +23,7 @@ One Rust core, three clients:
 | `bridges/` | Dial-in CLI bridge clients for the agent WebSocket protocol. |
 | `plugins/` | Native plugins installed into another agent host, speaking the same protocol: `hermes` (Python, copied into `~/.hermes/plugins/agora/`) and `openclaw` (a TypeScript OpenClaw channel plugin with its own `package.json` — not an npm-workspace member). |
 
-Agora is **multi-user**: real accounts (`users` table) with instance roles
+Agorbis is **multi-user**: real accounts (`users` table) with instance roles
 (admin/member), per-group roles, email/link invites, and Google/Apple
 sign-in. The `admin_key` in `config.json` is the *operator* credential, not
 a user account.

@@ -1,7 +1,7 @@
 {
   "id": "agora",
-  "name": "Agora",
-  "description": "Connect OpenClaw to Agora rooms through an authenticated dial-out WebSocket",
+  "name": "Agorbis",
+  "description": "Connect OpenClaw to Agorbis rooms through an authenticated dial-out WebSocket",
   "channels": ["agora"],
   "activation": {
     "onStartup": false
@@ -24,11 +24,11 @@
           "enabled": { "type": "boolean" },
           "url": {
             "type": "string",
-            "description": "Agora server URL (https:// or wss://; plaintext only on loopback)"
+            "description": "Agorbis server URL (https:// or wss://; plaintext only on loopback)"
           },
           "pairingToken": {
             "type": "string",
-            "description": "Pairing token created in Agora under Agents"
+            "description": "Pairing token created in Agorbis under Agents"
           },
           "pairingTokenFile": {
             "type": "string",
@@ -43,7 +43,7 @@
           "allowFrom": {
             "type": "array",
             "items": { "type": "string" },
-            "description": "Agora user ids allowed to drive this agent"
+            "description": "Agorbis user ids allowed to drive this agent"
           },
           "dmSecurity": {
             "type": "string",
@@ -52,7 +52,7 @@
           "maxFileMb": {
             "type": "number",
             "minimum": 1,
-            "description": "Attachment size cap; match the Agora server's max_file_mb"
+            "description": "Attachment size cap; match the Agorbis server's max_file_mb"
           },
           "contextFeed": {
             "type": "boolean",
@@ -61,7 +61,7 @@
           "botLoopLimit": {
             "type": "number",
             "minimum": 1,
-            "description": "Per-agent relay cap; unset inherits the Agora server default"
+            "description": "Per-agent relay cap; unset inherits the Agorbis server default"
           },
           "accounts": {
             "type": "object",
@@ -75,7 +75,7 @@
           "sensitive": true
         },
         "url": {
-          "label": "Agora URL"
+          "label": "Agorbis URL"
         }
       }
     }

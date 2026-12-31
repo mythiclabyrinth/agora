@@ -70,14 +70,14 @@ export const ROTATION_STALLED_TEXT =
   "If the bridge is stuck, restart it — it will pick up the saved key. Or cancel / rotate manually.";
 export const ROTATION_COMMITTED_TEXT = "Key rotated — the old key no longer works";
 export const MANUAL_ROTATE_TEXT =
-  "Agora replaces the key now. The bridge disconnects and stays offline until you paste the new key into AGORA_PAIRING_TOKEN in its .env (or its token file). Every bridge that shares this key needs the new one.";
+  "Agorbis replaces the key now. The bridge disconnects and stays offline until you paste the new key into AGORA_PAIRING_TOKEN in its .env (or its token file). Every bridge that shares this key needs the new one.";
 export const CANCEL_SAVED_TEXT =
   "The bridge already saved the new key and may no longer have the old one. Cancelling could lock it out — rotating manually is safer.";
 export const CANCEL_SENT_TEXT =
   "The bridge may already have saved the new key (its reply can be lost on the way). Cancelling could lock it out — rotating manually is safer.";
 
 /** Cancelling a pending rotation can strand a bridge that already saved the
-    new key, and "sent" only means Agora hasn't heard back — so both ask. */
+    new key, and "sent" only means Agorbis hasn't heard back — so both ask. */
 export function cancelWarningText(rotation: PairingRotation | null | undefined): string | null {
   if (rotation?.state === "saved") return CANCEL_SAVED_TEXT;
   if (rotation?.state === "sent") return CANCEL_SENT_TEXT;

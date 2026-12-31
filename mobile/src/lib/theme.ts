@@ -1,7 +1,7 @@
-/** Agora's mobile design system. Keep brand, semantic colors and component
+/** Agorbis's mobile design system. Keep brand, semantic colors and component
  * recipes here so a future rebrand never requires editing individual screens. */
 export const brand = {
-  name: "Agora",
+  name: "Agorbis",
   tagline: "People & agents, together.",
   primary: "#8b7cff",
   secondary: "#38e1c8",

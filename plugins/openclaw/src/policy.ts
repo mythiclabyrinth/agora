@@ -8,7 +8,7 @@ export type InboundDecision =
 const SKIP = (reason: string): InboundDecision => ({ handle: false, reason });
 
 /**
- * Everything that decides whether an Agora message reaches the agent, in one
+ * Everything that decides whether an Agorbis message reaches the agent, in one
  * pure function so the rules can be read and tested without a socket.
  */
 export function decideInbound(params: {

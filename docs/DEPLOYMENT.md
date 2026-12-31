@@ -2,7 +2,7 @@
 
 # Deployment & operations
 
-How to get an Agora server running and configured: three recipes (source,
+How to get an Agorbis server running and configured: three recipes (source,
 Docker, Railway), the config reference, and the operational essentials.
 For how the system works, see [ARCHITECTURE.md](ARCHITECTURE.md); for
 accounts and sign-in, [AUTH.md](AUTH.md).
@@ -29,7 +29,7 @@ cargo build --release -p agora-server
 npm ci && npm run build        # web UI -> web/dist
 
 ./target/release/agora-server --data-dir /var/lib/agora --ui-dir web/dist
-# Agora ready at http://127.0.0.1:4470
+# Agorbis ready at http://127.0.0.1:4470
 # Admin key: <printed on first run>
 ```
 
@@ -42,7 +42,7 @@ A systemd unit to keep it alive:
 
 ```ini
 [Unit]
-Description=Agora
+Description=Agorbis
 After=network.target
 
 [Service]
@@ -136,7 +136,7 @@ railway logs                            # "Admin key: ..." is printed on first b
 ## Sharing the desktop app
 
 **Linux** — releases include an x86-64 Debian package and AppImage: install
-with `sudo apt install ./Agora_*.deb`, or mark the AppImage executable and
+with `sudo apt install ./Agorbis_*.deb`, or mark the AppImage executable and
 launch it directly. WSL2 with WSLg works for development and internal use
 (WSL1 and headless WSL are unsupported).
 
@@ -146,11 +146,12 @@ Gatekeeper refuses it. Options, in increasing order of effort:
 1. **They build it themselves** (Quick start in the README) — Gatekeeper
    trusts locally built apps.
 2. **Send the `.app`** and have them clear quarantine once:
-   `xattr -dr com.apple.quarantine /Applications/Agora.app`.
+   type `xattr -dr com.apple.quarantine ` in Terminal, drag the installed app
+   from Finder into Terminal to insert its actual path, then press Return.
 3. **Sign and notarize** with an Apple Developer account — see
    [Tauri's macOS signing guide](https://v2.tauri.app/distribute/sign/macos/).
 
-Note each installed app is its **own Agora** (own database, own groups); a
+Note each installed app is its **own Agorbis** (own database, own groups); a
 shared room for multiple people is what a server deployment is for.
 
 ## Releases and auto-update
@@ -160,14 +161,14 @@ Merging a version bump to `main` publishes a desktop release via
 macOS DMG plus Linux Debian and AppImage packages, published together with
 one signed updater feed once every artifact is ready. The macOS app and the
 Linux AppImage self-update from that feed (checked on launch and via
-**Agora → Check for Updates…**); Debian installs update through the package
+**Agorbis → Check for Updates…**); Debian installs update through the package
 itself. Local dev builds compile the updater out, so they are never silently
 replaced. If a draft release gets stuck, delete the draft and re-run the
 workflow.
 
-## Moving between Agoras
+## Moving between Agorbis instances
 
-An Agora's data can be exported as one archive and imported into any other
+An Agorbis's data can be exported as one archive and imported into any other
 instance (`GET /api/export` / `POST /api/import`, admin key; tokens and bind
 settings never migrate). [`scripts/agora_migrate.py`](../scripts/agora_migrate.py)
 composes those for every combination of local data dir and live server:
@@ -187,7 +188,7 @@ scripts/agora_migrate.py --from https://agora.up.railway.app --from-token AAA \
     --save agora-backup.tar.gz
 ```
 
-The typical "graduate my laptop Agora to the cloud" flow: deploy on Railway,
+The typical "graduate my laptop Agorbis to the cloud" flow: deploy on Railway,
 run the first command, then flip the desktop app to remote mode
 (Server → Server Settings…) and sign the mobile app into the same URL.
 
@@ -210,7 +211,7 @@ run the first command, then flip the desktop app to remote mode
   `X-Content-Type-Options: nosniff` and
   `Referrer-Policy: strict-origin-when-cross-origin`. Uploaded files are
   additionally served with a sandboxed, script-less CSP so an uploaded SVG
-  opened directly can't run script on the Agora origin.
+  opened directly can't run script on the Agorbis origin.
 
 ## Configuration (`config.json` in the data dir)
 
@@ -295,6 +296,6 @@ badges. Two requirements:
   and a native rebuild with the `expo-notifications` plugin enabled.
 - **macOS banners** need a stable code signature — an ad-hoc build gets
   "notifications are not allowed". For local dev:
-  `codesign --force --deep --sign "Agora Dev" /Applications/Agora.app`
+  `codesign --force --deep --sign "Agora Dev" /Applications/Agorbis.app`
   (self-signed cert created in Keychain Access); a Developer ID signature
   covers distribution.

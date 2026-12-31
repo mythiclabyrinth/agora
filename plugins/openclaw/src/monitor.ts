@@ -11,7 +11,7 @@ import {
 } from "./attachments.ts";
 import { normalizeMessageId, type AgoraInboundFrame } from "./protocol.ts";
 
-/** Agora's convention: 👀 while working, then ☑️ after a completed turn. */
+/** Agorbis's convention: 👀 while working, then ☑️ after a completed turn. */
 const ACK_EMOJI = "👀";
 const DONE_EMOJI = "☑️";
 
@@ -20,13 +20,13 @@ function describeAuthor(frame: AgoraInboundFrame): { id: string; name: string; i
   const id = String(author.id ?? "");
   return {
     id,
-    name: String(author.name || id || "Agora user"),
+    name: String(author.name || id || "Agorbis user"),
     isBot: (author.type ?? "user") !== "user",
   };
 }
 
 /**
- * Runs one Agora account for as long as the gateway keeps it started. The
+ * Runs one Agorbis account for as long as the gateway keeps it started. The
  * plugin dials out, so nothing here opens a listening port on the host.
  */
 export async function startAgoraAccount(

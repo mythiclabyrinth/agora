@@ -1,5 +1,5 @@
 /* Agent profile overlay: avatar + everything /api/agents knows about the
-   agent. Instance admins can set spoken accent/voice for agents Agora owns
+   agent. Instance admins can set spoken accent/voice for agents Agorbis owns
    (pairing / dial-in). Pantheo agents show the voice their hello advertised.
    Instance admins also get the pairing key's rotation controls. */
 

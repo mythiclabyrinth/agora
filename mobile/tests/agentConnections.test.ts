@@ -536,7 +536,7 @@ test("bridge manage access opens its single agent policy directly", async () => 
   await act(async()=>labelled(tree.root,"Manage DM access for Laptop").props.onPress());
   await act(async()=>{});
   const rendered=JSON.stringify(tree.toJSON());
-  expect(rendered).toContain("Everyone on this Agora can start a direct message");
+  expect(rendered).toContain("Everyone on this Agorbis can start a direct message");
   expect(rendered).toContain("Alice");
   act(()=>tree.unmount());
 });

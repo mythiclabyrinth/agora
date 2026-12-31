@@ -25,7 +25,7 @@ export interface Me {
   voice_tts?: boolean;
   /** Ask AI Enabled (credentials checked when the user asks). */
   search_ai?: boolean;
-  /** Jarvis mode (the Agora assistant panel) is usable by this caller: it is
+  /** Jarvis mode (the Agorbis assistant panel) is usable by this caller: it is
       switched on, its provider has a credential, and the access policy
       allows them. */
   jarvis?: boolean;
@@ -880,7 +880,7 @@ export interface PairingToken {
   /** In-flight or last failed key rotation; null when none. The pending
       replacement key itself is never sent to clients. */
   rotation?: PairingRotation | null;
-  /** Whether Agora can push a new key to this bridge itself (server-computed). */
+  /** Whether Agorbis can push a new key to this bridge itself (server-computed). */
   auto_rotate?: PairingAutoRotate;
 }
 

@@ -1,6 +1,6 @@
 # People & invites
 
-Agora is multi-user: everyone has their own account, with an instance role
+Agorbis is multi-user: everyone has their own account, with an instance role
 (**admin** or **member**) and per-group roles. Admins manage all of this
 from the **People** button in the top bar.
 
@@ -9,7 +9,7 @@ from the **People** button in the top bar.
 Two ways, both in the People pane:
 
 - **Email invite** — enter their email and pick a role. No email is sent;
-  share your Agora's URL yourself. Their account is created the first time
+  share your Agorbis's URL yourself. Their account is created the first time
   they sign in with Google or Apple using that address.
 - **Invite link** — create a single-use link (valid 7 days) and send it
   over any channel you like. Whoever opens it signs in and gets a member

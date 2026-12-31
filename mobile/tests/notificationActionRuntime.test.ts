@@ -109,7 +109,7 @@ test.each(["recorded", "retry", "open"])("iOS listener handles %s feedback", asy
   expect(mockSchedule).toHaveBeenCalledTimes(1);
   const content = mockSchedule.mock.calls[0][0].content;
   expect(content.title).toBe(outcome === "recorded" ? "Response sent" : outcome === "retry"
-    ? "Could not confirm — retry or open Agora" : "Open Agora to review this request");
+    ? "Could not confirm — retry or open Agorbis" : "Open Agorbis to review this request");
   expect(content.data.pending_interaction).toBe(outcome !== "recorded");
 });
 
@@ -127,7 +127,7 @@ test.each(["missing", "unreadable"])("iOS preserves an open-app reminder for %s 
   mockListen.mock.calls[0][0](response);
   await flush();
   expect(mockSchedule.mock.calls[0][0].content).toMatchObject({
-    title: "Open Agora to review this request", data: { pending_interaction: true },
+    title: "Open Agorbis to review this request", data: { pending_interaction: true },
   });
   expect(mockSchedule.mock.calls[0][0].content.data.notification_actions).toBeUndefined();
 });

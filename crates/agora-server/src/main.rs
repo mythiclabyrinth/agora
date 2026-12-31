@@ -1,4 +1,4 @@
-//! Headless Agora: the same hub the desktop app embeds, run standalone.
+//! Headless Agorbis: the same hub the desktop app embeds, run standalone.
 //!
 //! Usage: agora-server [--data-dir PATH] [--ui-dir PATH]
 //! Bind address/port and tokens live in <data-dir>/config.json (created on
@@ -69,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
 
     let app = agora_core::run(data_dir, ui_dir).await?;
     let cfg = app.state.config.snapshot();
-    println!("Agora ready at http://{}", app.addr);
+    println!("Agorbis ready at http://{}", app.addr);
     if first_run {
         println!("Admin key: {}", cfg.admin_key);
         println!("Open http://{}/?token={} in a browser", app.addr, cfg.admin_key);

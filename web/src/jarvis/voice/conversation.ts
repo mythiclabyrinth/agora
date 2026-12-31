@@ -431,7 +431,7 @@ async function flushDraftEdits(): Promise<string[]> {
 
 /** A dropped connection reads as a browser error ("Failed to fetch"); say it plainly, once. */
 function turnFailure(e: unknown): string {
-  if (e instanceof TypeError) return "Couldn't reach Agora — check the connection and try again.";
+  if (e instanceof TypeError) return "Couldn't reach Agorbis — check the connection and try again.";
   return (e as Error).message || "The assistant is unavailable";
 }
 
@@ -808,7 +808,7 @@ async function playNext(gen: number): Promise<void> {
   } catch {
     if (!speech.warned) {
       speech.warned = true;
-      toast("Couldn't play the reply — click anywhere in Agora to allow sound", { variant: "warn" });
+      toast("Couldn't play the reply — click anywhere in Agorbis to allow sound", { variant: "warn" });
     }
     finished();
   }

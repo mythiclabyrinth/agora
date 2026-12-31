@@ -8,10 +8,10 @@ export const DEFAULT_ACCOUNT_ID = "default";
 export const DEFAULT_AGENT_ID = "openclaw";
 export const DEFAULT_AGENT_NAME = "OpenClaw";
 export const DEFAULT_MAX_FILE_MB = 10;
-/** Agora rejects a post carrying more than five attachments. */
+/** Agorbis rejects a post carrying more than five attachments. */
 export const MAX_ATTACHMENTS = 5;
 
-/** One Agora server plus the agent identity this account presents there. */
+/** One Agorbis server plus the agent identity this account presents there. */
 export type AgoraAccountConfig = {
   enabled?: boolean;
   url?: string;
@@ -20,7 +20,7 @@ export type AgoraAccountConfig = {
   agentId?: string;
   agentName?: string;
   requireMention?: boolean;
-  /** Agora user ids allowed to drive this agent. Empty means nobody. */
+  /** Agorbis user ids allowed to drive this agent. Empty means nobody. */
   allowFrom?: string[];
   /** Set to "open" only when every human who can share a room is trusted. */
   dmSecurity?: string;
@@ -30,7 +30,7 @@ export type AgoraAccountConfig = {
    * default: it turns an ambient bot conversation into an execution path.
    */
   contextFeed?: boolean;
-  /** Per-agent relay cap; unset inherits the Agora server default. */
+  /** Per-agent relay cap; unset inherits the Agorbis server default. */
   botLoopLimit?: number;
   accounts?: Record<string, AgoraAccountConfig>;
 };

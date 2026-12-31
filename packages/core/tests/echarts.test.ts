@@ -17,7 +17,7 @@ describe("normalizeEChart", () => {
     });
   });
 
-  it("accepts the Agora sizing envelope and clamps dimensions", () => {
+  it("accepts the Agorbis sizing envelope and clamps dimensions", () => {
     const chart = normalizeEChart(JSON.stringify({
       agora: { width: 99_999, height: 100 }, option: { series: [] },
     }));

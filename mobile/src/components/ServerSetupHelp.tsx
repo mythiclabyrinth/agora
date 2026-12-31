@@ -23,16 +23,16 @@ export function ServerSetupHelp({
     <View style={styles.card}>
       <Text style={styles.title}>Don&apos;t have a server yet?</Text>
       <Text style={styles.body}>
-        Agora for mobile connects to a server run by you or your organization.
+        Agorbis for mobile connects to a server run by you or your organization.
       </Text>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Learn how to set up an Agora server"
-        accessibilityHint="Opens the Agora self-hosting guide"
+        accessibilityLabel="Learn how to set up an Agorbis server"
+        accessibilityHint="Opens the Agorbis self-hosting guide"
         style={({ pressed }) => [styles.action, pressed && styles.actionPressed]}
         onPress={() => onOpenGuide(SERVER_SETUP_GUIDE_URL)}
       >
-        <Text style={styles.actionText}>Set up an Agora server</Text>
+        <Text style={styles.actionText}>Set up an Agorbis server</Text>
       </Pressable>
     </View>
   );

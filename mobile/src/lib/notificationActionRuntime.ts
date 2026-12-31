@@ -41,7 +41,7 @@ async function respond(response: Notifications.NotificationResponse) {
     identifier,
     content: {
       title: result === "recorded" ? "Response sent" : result === "handled" ? "Already handled" :
-        retry ? "Could not confirm — retry or open Agora" : "Open Agora to review this request",
+        retry ? "Could not confirm — retry or open Agorbis" : "Open Agorbis to review this request",
       body: content.body,
       data,
       categoryIdentifier: retry ? envelope.category : undefined,

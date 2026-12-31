@@ -2,7 +2,7 @@
 
      const wake = createWakeDetector({ onWake: (d) => ..., onScore: (s) => ... });
      await wake.start();               // or start(stream) / start({ deviceId })
-     wake.holdOff(1500);               // while Agora itself is speaking
+     wake.holdOff(1500);               // while Agorbis itself is speaking
      wake.setArmed(false);             // e.g. during a live voice session
      wake.stop();
 
@@ -57,7 +57,7 @@ export interface WakeDetector {
   start(source?: WakeSource): Promise<void>;
   stop(): void;
   setCutoff(cutoff: number): void;
-  /** Deaf for `ms` (only ever extends), e.g. while Agora speaks: there is no echo cancellation in the loop. */
+  /** Deaf for `ms` (only ever extends), e.g. while Agorbis speaks: there is no echo cancellation in the loop. */
   holdOff(ms: number): void;
   setArmed(armed: boolean): void;
   readonly running: boolean;
@@ -107,7 +107,7 @@ export function createWakeDetector(options: WakeDetectorOptions): WakeDetector {
         audio: {
           deviceId: source?.deviceId ? { exact: source.deviceId } : undefined,
           channelCount: 1,
-          // Echo cancellation keeps Agora's own speech out where the browser
+          // Echo cancellation keeps Agorbis's own speech out where the browser
           // supports it; noise suppression would reshape the very spectrum
           // the model listens to, so it stays off.
           echoCancellation: true,

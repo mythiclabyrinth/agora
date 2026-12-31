@@ -1,4 +1,4 @@
-/** Stable, name-independent addresses for Agora conversations. */
+/** Stable, name-independent addresses for Agorbis conversations. */
 export type DeepLinkTarget =
   | { kind: "group"; groupId: string }
   | { kind: "channel"; groupId: string; channelId: string }

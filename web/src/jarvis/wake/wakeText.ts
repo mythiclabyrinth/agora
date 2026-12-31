@@ -5,7 +5,7 @@
    (wakePhraseEnd), kept pure for unit tests. */
 
 const GREETINGS = ["hey", "hi", "hay", "hei", "a", "okay", "ok"];
-const ALIASES = ["agora", "jarvis"];
+const ALIASES = ["agorbis", "agora", "jarvis"];
 const ADDRESS_PUNCT = ",.!?:;";
 
 // Letters, digits, apostrophes and anything non-ASCII (accented names) count
@@ -26,7 +26,7 @@ function wordEnd(text: string, at: number): number {
 
 /** Index where the message starts once a leading wake phrase is removed, or
  *  0 if the text does not start with one. `names` are extra wake names in
- *  lowercase ("claude"); "agora" and "jarvis" are always accepted. */
+ *  lowercase ("claude"); the built-in aliases remain available. */
 export function wakePhraseEnd(text: string, names: readonly string[] = []): number {
   if (!text) return 0;
   const isName = (word: string) => {
@@ -48,8 +48,8 @@ export function wakePhraseEnd(text: string, names: readonly string[] = []): numb
     firstEnd < text.length &&
     ADDRESS_PUNCT.includes(text[firstEnd])
   ) {
-    // A bare name only counts when it is addressed ("Agora, ..."), so a
-    // message about the app itself ("Agora is slow") keeps its first word.
+    // A bare name only counts when it is addressed ("Agorbis, ..."), so a
+    // message about the app itself ("Agorbis is slow") keeps its first word.
     end = firstEnd;
   }
   if (!end) return 0;

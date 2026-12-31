@@ -2,7 +2,7 @@
   "name": "openclaw-agora",
   "version": "1.0.0",
   "private": true,
-  "description": "OpenClaw channel plugin that connects an OpenClaw agent to Agora rooms",
+  "description": "OpenClaw channel plugin that connects an OpenClaw agent to Agorbis rooms",
   "type": "module",
   "license": "MIT",
   "openclaw": {
@@ -10,8 +10,8 @@
     "setupEntry": "./setup-entry.ts",
     "channel": {
       "id": "agora",
-      "label": "Agora",
-      "blurb": "Chat app where people and AI agents share rooms; dials out to your Agora server."
+      "label": "Agorbis",
+      "blurb": "Chat app where people and AI agents share rooms; dials out to your Agorbis server."
     }
   },
   "scripts": {

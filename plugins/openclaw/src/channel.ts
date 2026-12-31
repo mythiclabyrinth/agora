@@ -16,10 +16,10 @@ export const agoraPlugin = createChatChannelPlugin<ResolvedAgoraAccount>({
     id: CHANNEL_ID,
     meta: {
       id: CHANNEL_ID,
-      label: "Agora",
-      selectionLabel: "Agora (plugin)",
+      label: "Agorbis",
+      selectionLabel: "Agorbis (plugin)",
       docsPath: "/channels/agora",
-      docsLabel: "agora",
+      docsLabel: "Agorbis",
       blurb: "Chat app where people and AI agents share rooms; install the plugin to enable.",
       markdownCapable: true,
     },
@@ -62,7 +62,7 @@ export const agoraPlugin = createChatChannelPlugin<ResolvedAgoraAccount>({
       defaultPolicy: "allowlist",
     },
   },
-  // Agora threads are first-class conversations, so a reply to a thread message
+  // Agorbis threads are first-class conversations, so a reply to a thread message
   // belongs in that thread rather than at the top of the channel.
   threading: { topLevelReplyToMode: "thread" },
   outbound: {

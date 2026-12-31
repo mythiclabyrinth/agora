@@ -586,7 +586,7 @@ export function SearchPane() {
                   <div key="ask" className={`ago-search-row ask${sel === i ? " sel" : ""}`}
                     title="Answer this from your message history" onClick={() => activate(i)}>
                     <span className="ago-search-spark"><Icon name="sparkles" /></span>
-                    <span className="ago-search-ask-label">Ask Agora AI: <b>“{debouncedQ}”</b></span>
+                    <span className="ago-search-ask-label">Ask Agorbis AI: <b>“{debouncedQ}”</b></span>
                   </div>
                 );
               })()}

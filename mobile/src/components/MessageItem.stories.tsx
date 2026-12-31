@@ -69,7 +69,7 @@ export const NamedThreadRoot: Story = {
       text: "/new ~/Coding/Projects/agora",
       reply_count: 83,
       last_reply_ts: Math.floor(Date.now() / 1000),
-      alias: "Agora history paging",
+      alias: "Agorbis history paging",
     },
     onOpenThread: fn(),
   },

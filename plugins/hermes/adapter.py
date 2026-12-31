@@ -1,4 +1,4 @@
-"""Hermes platform adapter for Agora's authenticated dial-in protocol."""
+"""Hermes platform adapter for Agorbis's authenticated dial-in protocol."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def _socket_url(base: str, token: str) -> str:
     if scheme not in {"ws", "wss"} or not parsed.hostname:
         raise ValueError("AGORA_URL must be an http(s) or ws(s) URL")
     if scheme == "ws" and parsed.hostname.lower() not in _LOOPBACK:
-        raise ValueError("plaintext ws:// is allowed only for loopback Agora servers")
+        raise ValueError("plaintext ws:// is allowed only for loopback Agorbis servers")
     path = parsed.path.rstrip("/")
     if not path.endswith("/agent/ws"):
         path = f"{path}/agent/ws" if path else "/agent/ws"
@@ -144,7 +144,7 @@ class AgoraAdapter(BasePlatformAdapter):
             return True
         except Exception as error:
             parsed = urlsplit(self.socket_url)
-            logger.warning("Could not connect to Agora at %s://%s: %s",
+            logger.warning("Could not connect to Agorbis at %s://%s: %s",
                            parsed.scheme, parsed.netloc, error)
             await self.disconnect()
             return False
@@ -155,7 +155,7 @@ class AgoraAdapter(BasePlatformAdapter):
                 try:
                     await self._send_typing(chat_id, thread_id, False)
                 except Exception as error:
-                    logger.warning("Could not clear Agora typing state during disconnect: %s", error)
+                    logger.warning("Could not clear Agorbis typing state during disconnect: %s", error)
         self._typing.clear()
         task, self._reader_task = self._reader_task, None
         if task and task is not asyncio.current_task():
@@ -173,7 +173,7 @@ class AgoraAdapter(BasePlatformAdapter):
         async with self._send_lock:
             socket = self._socket
             if socket is None:
-                raise RuntimeError("Agora is not connected")
+                raise RuntimeError("Agorbis is not connected")
             await socket.send(json.dumps(frame))
 
     async def _read_loop(self) -> None:
@@ -185,13 +185,13 @@ class AgoraAdapter(BasePlatformAdapter):
                         await self._handle_inbound(frame)
                     elif frame.get("type") == "error":
                         logger.warning(
-                            "Agora rejected %s request %s: %s",
+                            "Agorbis rejected %s request %s: %s",
                             frame.get("frame_type", "unknown"),
                             frame.get("request_id", "unknown"),
                             frame.get("error", "unknown error"),
                         )
                 except Exception as error:
-                    logger.warning("Could not process Agora frame: %s", error)
+                    logger.warning("Could not process Agorbis frame: %s", error)
                     continue
         finally:
             self._mark_disconnected()
@@ -199,7 +199,7 @@ class AgoraAdapter(BasePlatformAdapter):
     async def _handle_inbound(self, frame: dict) -> None:
         author = frame.get("author") or {}
         # The platform registry applies AGORA_ALLOWED_USERS to human IDs. Agent
-        # turns are intentionally ignored; Agora does not become an ambient
+        # turns are intentionally ignored; Agorbis does not become an ambient
         # agent-to-agent execution channel.
         if author.get("type") != "user":
             return
@@ -219,7 +219,7 @@ class AgoraAdapter(BasePlatformAdapter):
             chat_name=str(frame.get("chat_name") or channel_id),
             chat_type="thread" if thread_id else "channel",
             user_id=str(author.get("id") or ""),
-            user_name=str(author.get("name") or author.get("id") or "Agora user"),
+            user_name=str(author.get("name") or author.get("id") or "Agorbis user"),
             thread_id=str(thread_id) if thread_id is not None else None,
             message_id=str(frame.get("message_id") or "") or None,
         )
@@ -261,7 +261,7 @@ class AgoraAdapter(BasePlatformAdapter):
                 paths.append(str(destination))
                 types.append(str(attachment.get("mime") or mimetypes.guess_type(name)[0] or "application/octet-stream"))
             except Exception as error:
-                logger.warning("Could not localize Agora attachment %s: %s", index, error)
+                logger.warning("Could not localize Agorbis attachment %s: %s", index, error)
         return paths, types
 
     def _download(self, url: str) -> bytes:
@@ -299,7 +299,7 @@ class AgoraAdapter(BasePlatformAdapter):
             limit_mb = self.max_file_bytes // (1024 * 1024)
             return SendResult(
                 success=False,
-                error=f"Image exceeds Agora's configured {limit_mb} MB file limit",
+                error=f"Image exceeds Agorbis's configured {limit_mb} MB file limit",
             )
         data = await asyncio.to_thread(path.read_bytes)
         request_id = uuid.uuid4().hex
@@ -323,7 +323,7 @@ class AgoraAdapter(BasePlatformAdapter):
             await self._send_typing(chat_id, thread_id, True)
             self._typing.add((chat_id, thread_id))
         except Exception as error:
-            logger.warning("Could not update Agora typing state: %s", error)
+            logger.warning("Could not update Agorbis typing state: %s", error)
 
     async def _send_typing(self, chat_id: str, thread_id: Optional[int], active: bool) -> None:
         await self._write({"type": "typing", "agent_id": self.agent_id,
@@ -339,7 +339,7 @@ class AgoraAdapter(BasePlatformAdapter):
         try:
             await self._send_typing(event.source.chat_id, thread_id, False)
         except Exception as error:
-            logger.warning("Could not clear Agora typing state: %s", error)
+            logger.warning("Could not clear Agorbis typing state: %s", error)
         finally:
             self._typing.discard((event.source.chat_id, thread_id))
         await super().on_processing_complete(event, outcome)
@@ -398,7 +398,7 @@ def _env_enablement() -> Optional[dict]:
 def register(ctx) -> None:
     ctx.register_platform(
         name="agora",
-        label="Agora",
+        label="Agorbis",
         adapter_factory=lambda config: AgoraAdapter(config),
         check_fn=check_requirements,
         validate_config=validate_config,
@@ -407,6 +407,6 @@ def register(ctx) -> None:
         allowed_users_env="AGORA_ALLOWED_USERS",
         allow_all_env="AGORA_ALLOW_ALL_USERS",
         max_message_length=8000,
-        platform_hint="You are chatting in an Agora room. Markdown is supported.",
+        platform_hint="You are chatting in an Agorbis room. Markdown is supported.",
         emoji="🏛️",
     )

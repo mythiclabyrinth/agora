@@ -1,4 +1,4 @@
-//! Agora desktop: a Tauri shell that fronts either server.
+//! Agorbis desktop: a Tauri shell that fronts either server.
 //!
 //! Two modes, chosen in `desktop.json` (see [`settings`]):
 //! - **embedded** (default): boot agora-core in-process on loopback and point
@@ -132,9 +132,9 @@ fn main() {
                 .separator()
                 .text("sign-out", "Sign Out")
                 .separator()
-                .text("website", "Agora Website");
+                .text("website", "Agorbis Website");
             // "Check for Updates…" follows the macOS (Sparkle) convention:
-            // it lives in the app menu, right under "About Agora". Elsewhere
+            // it lives in the app menu, right under "About Agorbis". Elsewhere
             // there is no app menu, so it rides in the Server submenu.
             #[cfg(all(feature = "updater", not(target_os = "macos")))]
             let updates_available = direct_updates_available();
@@ -205,8 +205,8 @@ fn main() {
                     if !LINUX_TRAY_CLOSE_NOTIFIED.swap(true, Ordering::Relaxed) {
                         deliver_notification(
                             window.app_handle(),
-                            "Agora is still running",
-                            "Reopen it from the tray or launch Agora again. Use Quit Agora from the tray menu to stop it.",
+                            "Agorbis is still running",
+                            "Reopen it from the tray or launch Agorbis again. Use Quit Agorbis from the tray menu to stop it.",
                         );
                     }
                     api.prevent_close();
@@ -253,7 +253,7 @@ fn main() {
                     Mode::Embedded => match ensure_embedded(&handle).await {
                         Ok(embedded) => open_main(&handle, embedded.url()),
                         Err(e) => {
-                            tracing::error!("agora core failed to start: {e}");
+                            tracing::error!("Agorbis core failed to start: {e}");
                             handle.exit(1);
                         }
                     },
@@ -262,7 +262,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Agora")
+        .expect("error while building Agorbis")
         .run(|_app, event| match event {
             // Keep running with zero visible windows (background hub);
             // an explicit quit (Cmd-Q / dock menu) carries an exit code.
@@ -328,9 +328,9 @@ fn should_disable_dmabuf_renderer(
 
 #[cfg(target_os = "linux")]
 fn setup_linux_tray(app: &mut tauri::App) {
-    let show = MenuItemBuilder::with_id("tray-show", "Open Agora").build(app);
+    let show = MenuItemBuilder::with_id("tray-show", "Open Agorbis").build(app);
     let settings = MenuItemBuilder::with_id("tray-settings", "Server Settings…").build(app);
-    let quit = MenuItemBuilder::with_id("tray-quit", "Quit Agora").build(app);
+    let quit = MenuItemBuilder::with_id("tray-quit", "Quit Agorbis").build(app);
     let result = show
         .and_then(|show| settings.map(|settings| (show, settings)))
         .and_then(|(show, settings)| quit.map(|quit| (show, settings, quit)))
@@ -372,7 +372,7 @@ fn setup_linux_tray(app: &mut tauri::App) {
         });
     match result {
         Ok(()) => LINUX_TRAY_READY.store(true, Ordering::Relaxed),
-        Err(e) => tracing::warn!("system tray unavailable; close will quit Agora: {e}"),
+        Err(e) => tracing::warn!("system tray unavailable; close will quit Agorbis: {e}"),
     }
 }
 
@@ -660,7 +660,7 @@ async fn validate_remote(settings: &DesktopSettings) -> Result<(), String> {
             Ok(_) => Ok(()),
             Err(ureq::Error::Status(401, _)) => Err("The server rejected that admin key".into()),
             Err(ureq::Error::Status(code, _)) => Err(format!(
-                "Server responded with HTTP {code} — is that an Agora server?"
+                "Server responded with HTTP {code} — is that an Agorbis server?"
             )),
             Err(e) => Err(format!("Could not reach the server: {e}")),
         }
@@ -754,7 +754,7 @@ fn open_main(handle: &AppHandle, url: Url) {
         // Remote origins do not receive Tauri IPC globals; this marker only
         // identifies our desktop webview for local UI behavior.
         .initialization_script("window.__AGORA_DESKTOP__ = true;")
-        .title("Agora")
+        .title("Agorbis")
         .inner_size(1240.0, 840.0)
         .min_inner_size(480.0, 400.0)
         // Tauri's native drag-drop handler swallows OS file drops before the

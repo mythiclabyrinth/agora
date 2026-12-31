@@ -296,7 +296,7 @@ export const NotificationsTab: Story = {
     const toggle = await canvas.findByRole("checkbox", { name: "Sound for new messages" });
     const slider = canvas.getByRole("slider", { name: "Chime volume" }) as HTMLInputElement;
     const testButton = canvas.getByRole("button", { name: "Test" });
-    expect(canvas.getByText("Saved in this browser or app only. Other browsers and Agora apps keep their own setting.")).toBeVisible();
+    expect(canvas.getByText("Saved in this browser or app only. Other browsers and Agorbis apps keep their own setting.")).toBeVisible();
     expect(toggle).toBeChecked();
     expect(slider.value).toBe("70");
     await fireEvent.change(slider, { target: { value: "40" } });

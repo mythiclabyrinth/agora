@@ -1,4 +1,4 @@
-//! SQLite persistence for Agora: groups, channels, memberships, messages,
+//! SQLite persistence for Agorbis: groups, channels, memberships, messages,
 //! pins, stars, read markers, attachments, and the remembered-agents registry.
 //!
 //! Faithful port of Pantheo's `engine/agora/store.py` — payload shapes are
@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS agents (
     has_avatar INTEGER NOT NULL DEFAULT 0,
     avatar_v INTEGER NOT NULL DEFAULT 0,
     -- Per-agent spoken accent/voice. Pantheo agents push these on hello;
-    -- pairing/dial-in agents are edited in Agora. Empty = instance default
+    -- pairing/dial-in agents are edited in Agorbis. Empty = instance default
     -- (except Pantheo, which overlays provider defaults instead).
     tts_accent TEXT NOT NULL DEFAULT '',
     tts_voice_openai TEXT NOT NULL DEFAULT '',

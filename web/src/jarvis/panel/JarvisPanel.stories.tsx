@@ -85,9 +85,9 @@ type Story = StoryObj<typeof meta>;
 export const Armed: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const panel = await canvas.findByRole("dialog", { name: "Agora assistant" });
+    const panel = await canvas.findByRole("dialog", { name: "Agorbis assistant" });
     expect(within(panel).getByText("Jarvis mode is on — ask me anything")).toBeVisible();
-    await waitFor(() => expect(within(panel).getByLabelText("Ask Agora")).toHaveFocus());
+    await waitFor(() => expect(within(panel).getByLabelText("Ask Agorbis")).toHaveFocus());
     expect(within(panel).getByRole("button", { name: "Ask" })).toBeDisabled();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(useJarvis.getState().isOpen).toBe(false));
@@ -103,7 +103,7 @@ export const Searching: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     expect(panel.getByText("Searching messages for “deploy”")).toBeVisible();
     expect(panel.getByText("what happened with the deploy?")).toBeVisible();
     expect(panel.getByPlaceholderText("Working…")).toBeVisible();
@@ -121,7 +121,7 @@ export const Digest: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const card = within(panel.getByTestId("jarvis-digest"));
     expect(card.getByRole("button", { name: "Needs you 1" })).toBeVisible();
     expect(card.getByText("4 new")).toBeVisible();
@@ -149,7 +149,7 @@ export const Draft: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const card = within(panel.getByTestId("jarvis-draft"));
     expect(card.getByText("@claude")).toBeVisible();
     const text = card.getByLabelText("Draft message");
@@ -172,11 +172,11 @@ export const TurnError: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const status = panel.getByText("ChatGPT is not connected. Ask an admin to connect it in Settings.");
     expect(status).toHaveClass("is-error");
     // The input stays usable so the user can retry.
-    expect(panel.getByLabelText("Ask Agora")).toBeEnabled();
+    expect(panel.getByLabelText("Ask Agorbis")).toBeEnabled();
   },
 };
 
@@ -186,7 +186,7 @@ export const Listening: Story = {
     setup: open({ phase: "listening" }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     expect(panel.getByTestId("jarvis-status")).toHaveTextContent("Listening — just talk");
     const mic = panel.getByRole("button", { name: "Microphone" });
     expect(mic).toHaveAttribute("aria-pressed", "true");
@@ -206,7 +206,7 @@ export const Speaking: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const log = within(panel.getByTestId("jarvis-log"));
     expect(log.getByText("Two agents are online: Claude and Codex.")).toHaveClass("jv-spoken");
     const speaker = panel.getByRole("button", { name: "Speaker" });
@@ -221,7 +221,7 @@ export const Speaking: Story = {
 export const StopSpeaking: Story = {
   parameters: Speaking.parameters,
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const stop = panel.getByRole("button", { name: "Stop speaking" });
     expect(stop.title).toBe("Stop speaking — the text keeps coming");
     await userEvent.click(stop);
@@ -238,7 +238,7 @@ export const Muted: Story = {
     setup: open({ micMuted: true }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const mic = panel.getByRole("button", { name: "Microphone" });
     expect(mic).toHaveAttribute("aria-pressed", "false");
     expect(mic).toHaveClass("is-off");
@@ -252,7 +252,7 @@ export const Muted: Story = {
 export const VoiceUnavailable: Story = {
   name: "Voice unavailable",
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const mic = panel.getByRole("button", { name: "Microphone" });
     const speaker = panel.getByRole("button", { name: "Speaker" });
     expect(mic).toHaveClass("is-unavailable");
@@ -261,7 +261,7 @@ export const VoiceUnavailable: Story = {
     expect(speaker.title).toMatch(/Spoken replies aren't set up/);
     await userEvent.click(mic);
     expect(useJarvis.getState().micMuted).toBe(false);
-    expect(panel.getByLabelText("Ask Agora")).toBeEnabled();
+    expect(panel.getByLabelText("Ask Agorbis")).toBeEnabled();
   },
 };
 
@@ -288,9 +288,9 @@ const briefingState: Partial<JarvisState> = {
 export const Welcome: Story = {
   parameters: { apiRoutes: { "GET /api/me": voiceMe }, setup: open({}), appearance: "dark" },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     await userEvent.click(panel.getByRole("button", { name: "Catch me up" }));
-    expect(panel.getByLabelText("Ask Agora")).toHaveValue("Catch me up on my unread conversations");
+    expect(panel.getByLabelText("Ask Agorbis")).toHaveValue("Catch me up on my unread conversations");
     expect(panel.getByRole("button", { name: "Ask" })).toBeEnabled();
   },
 };
@@ -298,7 +298,7 @@ export const Welcome: Story = {
 export const Briefing: Story = {
   parameters: { apiRoutes: { "GET /api/me": voiceMe }, appearance: "dark", setup: open(briefingState) },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const card = within(panel.getByTestId("jarvis-digest"));
     expect(card.getAllByRole("listitem")).toHaveLength(2);
     const releaseRow = card.getByRole("button", { name: "Open thread: #release, Friday launch, needs your attention" });
@@ -321,7 +321,7 @@ export const BriefingLight: Story = {
 export const SpeakingPreview: Story = {
   parameters: { ...Speaking.parameters, appearance: "dark" },
   play: async ({ canvasElement }) => {
-    const panel = await within(canvasElement).findByRole("dialog", { name: "Agora assistant" });
+    const panel = await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" });
     const halo = panel.querySelector(".jv-aura")!;
     const before = getComputedStyle(halo).transform;
     const source = jarvisLevel.source;
@@ -345,7 +345,7 @@ export const ConversationHistory: Story = {
     ] }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     expect(panel.getByText("The rollout went smoothly. No new incidents.")).not.toBeVisible();
     await userEvent.click(panel.getByText("Earlier in this conversation"));
     expect(panel.getByText("The rollout went smoothly. No new incidents.")).toBeVisible();
@@ -358,11 +358,11 @@ export const LongAnswer: Story = {
     setup: open({ ...briefingState, log: [said("user", "Give me the full picture."), said("assistant", Array.from({ length: 12 }, (_, i) => `${i + 1}. The release is moving forward. Priya has confirmed the staging checks and is waiting for the rollout decision.`).join("\n\n"))] }),
   },
   play: async ({ canvasElement }) => {
-    const panel = await within(canvasElement).findByRole("dialog", { name: "Agora assistant" });
+    const panel = await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" });
     const rect = panel.getBoundingClientRect();
     expect(rect.top).toBeGreaterThanOrEqual(0);
     expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
-    const input = within(panel).getByLabelText("Ask Agora").getBoundingClientRect();
+    const input = within(panel).getByLabelText("Ask Agorbis").getBoundingClientRect();
     expect(input.bottom).toBeLessThanOrEqual(rect.bottom);
     expect(input.height).toBeGreaterThan(20);
     const log = within(panel).getByTestId("jarvis-log");
@@ -375,7 +375,7 @@ export const EarlierResults: Story = {
     setup: open({ ...briefingState, cards: [entry("new-result", briefing), entry("pending-draft", draft), entry("old-result", digest)] }),
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     expect(panel.getByTestId("jarvis-draft")).toBeVisible();
     const briefings = panel.getAllByTestId("jarvis-digest");
     expect(briefings[0]).toBeVisible();
@@ -395,7 +395,7 @@ export const DiscardDraft: Story = {
     apiRoutes: { "GET /api/me": jarvisMe, "DELETE /api/jarvis/drafts/jd_story": discardDraft },
   },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     const card = panel.getByTestId("jarvis-draft");
     expect(card.closest(".jv-cards")).toHaveAttribute("aria-live", "polite");
     expect(within(card).getByText(/Expires in/)).toHaveAttribute("aria-live", "off");
@@ -406,7 +406,7 @@ export const DiscardDraft: Story = {
     await waitFor(() => expect(discardDraft).toHaveBeenCalled());
     expect(panel.queryByTestId("jarvis-draft")).toBeNull();
     expect(useJarvis.getState().cards).toHaveLength(0);
-    expect(panel.getByLabelText("Ask Agora")).toHaveFocus();
+    expect(panel.getByLabelText("Ask Agorbis")).toHaveFocus();
   },
 };
 
@@ -433,7 +433,7 @@ export const DraftExpired: Story = {
     const card = within(await within(canvasElement).findByTestId("jarvis-draft"));
     await expect(card.findByText("Expired")).resolves.toBeVisible();
     expect(card.queryByRole("button", { name: "Send" })).toBeNull();
-    expect(card.getByText("Nothing was sent. Ask Agora for a fresh draft.")).toBeVisible();
+    expect(card.getByText("Nothing was sent. Ask Agorbis for a fresh draft.")).toBeVisible();
   },
 };
 
@@ -469,7 +469,7 @@ const matches: JarvisCard = {
 export const SearchResults: Story = {
   parameters: { appearance: "dark", setup: open({ ...briefingState, cards: [entry("matches", matches)] }) },
   play: async ({ canvasElement }) => {
-    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agora assistant" }));
+    const panel = within(await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" }));
     expect(panel.getByRole("heading", { name: "The release decision" })).toBeVisible();
     const hit = panel.getByRole("button", { name: /Priya.*Staging checks/ });
     hit.focus();
@@ -481,7 +481,7 @@ export const SearchResults: Story = {
 export const MixedWorkspaceResults: Story = {
   parameters: { appearance: "dark", setup: open({ ...briefingState, cards: [entry("briefing", briefing), entry("draft", draft), entry("search", matches)] }) },
   play: async ({ canvasElement }) => {
-    const dialog = await within(canvasElement).findByRole("dialog", { name: "Agora assistant" });
+    const dialog = await within(canvasElement).findByRole("dialog", { name: "Agorbis assistant" });
     const panel = within(dialog);
     expect(panel.getByText("2 results")).toBeVisible();
     expect(dialog.querySelectorAll('[aria-live="polite"].jv-cards')).toHaveLength(1);

@@ -124,7 +124,7 @@ fn default_username() -> String {
 }
 
 fn default_instance_name() -> String {
-    "My Agora".to_string()
+    "My Agorbis".to_string()
 }
 
 fn default_admin_login_enabled() -> bool {
@@ -146,7 +146,7 @@ pub struct ConfigData {
     #[serde(default)]
     pub session_secret: String,
     /// Stable identity this app declares to every linked Pantheo (an
-    /// `identify` frame after connect), so an instance serving several Agoras
+    /// `identify` frame after connect), so an instance serving several Agorbis instances
     /// can keep their sessions and channels apart. Generated once, kept for
     /// the life of the data dir.
     #[serde(default)]
@@ -455,13 +455,13 @@ pub fn tts_accent_label(id: &str) -> &'static str {
 }
 
 /// True when `source` is an outbound Pantheo connection name (not a pairing
-/// token). Those agents own their TTS in Pantheo; Agora must not overwrite it.
+/// token). Those agents own their TTS in Pantheo; Agorbis must not overwrite it.
 pub fn agent_tts_is_remote(source: &str, connection_names: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
     connection_names.into_iter().any(|name| name.as_ref() == source)
 }
 
 /// Optional TTS block on a `hello.agents[]` entry. Missing keys mean "leave
-/// Agora-stored values alone" (dial-in). Present keys, even empty, replace.
+/// Agorbis-stored values alone" (dial-in). Present keys, even empty, replace.
 pub fn parse_agent_hello_tts(agent: &serde_json::Value) -> Option<(String, String, String)> {
     let has_accent = agent.get("tts_accent").is_some();
     let has_voices = agent.get("tts_voices").is_some() || agent.get("tts_voice").is_some();
@@ -931,7 +931,7 @@ impl ResolvedVoice {
     ///
     /// `replace_defaults` is true for Pantheo (dial-out) agents: empty fields
     /// use the provider default for that accent, never the instance voice.
-    /// For Agora-configured agents, empty slots keep the instance value.
+    /// For Agorbis-configured agents, empty slots keep the instance value.
     pub fn overlay_agent_tts(
         &mut self,
         accent: &str,
@@ -1159,7 +1159,7 @@ impl Config {
         if data.instance_id.is_empty() {
             data.instance_id = new_token();
         }
-        if data.instance_name.trim().is_empty() {
+        if data.instance_name.trim().is_empty() || data.instance_name == "My Agora" {
             data.instance_name = default_instance_name();
         }
         for pairing in &mut data.pairing_tokens {
@@ -1655,13 +1655,26 @@ mod tests {
         let cfg = Config::load(dir.path()).unwrap();
         let id = cfg.instance_id();
         assert_eq!(id.len(), 32); // 16 random bytes, hex
-        assert_eq!(cfg.instance_name(), "My Agora");
-        cfg.update(|c| c.instance_name = "Home Agora".into());
+        assert_eq!(cfg.instance_name(), "My Agorbis");
+        cfg.update(|c| c.instance_name = "Home Agorbis".into());
         drop(cfg);
         // A reload keeps both the generated id and the chosen name.
         let cfg = Config::load(dir.path()).unwrap();
         assert_eq!(cfg.instance_id(), id);
-        assert_eq!(cfg.instance_name(), "Home Agora");
+        assert_eq!(cfg.instance_name(), "Home Agorbis");
+    }
+
+    #[test]
+    fn rebrand_updates_only_the_old_default_workspace_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        let id = cfg.instance_id();
+        for (stored, expected) in [("My Agora", "My Agorbis"), ("Team Agora", "Team Agora")] {
+            cfg.update(|c| c.instance_name = stored.into());
+            let loaded = Config::load(dir.path()).unwrap();
+            assert_eq!(loaded.instance_name(), expected);
+            assert_eq!(loaded.instance_id(), id);
+        }
     }
 
     #[test]
@@ -1734,7 +1747,7 @@ mod tests {
         let cfg = Config::load(dir.path()).unwrap();
         assert!(cfg.snapshot().admin_login_enabled);
         assert!(!cfg.instance_id().is_empty());
-        assert_eq!(cfg.instance_name(), "My Agora");
+        assert_eq!(cfg.instance_name(), "My Agorbis");
         assert_eq!(cfg.username(), "tom");
     }
 

@@ -59,7 +59,7 @@ export function AttachmentBrowser({
   };
   const confirmDelete = (item: AttachmentBrowserItem) => Alert.alert(
     "Delete attachment?",
-    `${item.filename} will be removed from Agora for everyone.`,
+    `${item.filename} will be removed from Agorbis for everyone.`,
     [
       { text: "Cancel", style: "cancel" },
       { text: "Delete", style: "destructive", onPress: () => {

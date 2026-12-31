@@ -4,7 +4,7 @@ import { getConnection } from "./clients.ts";
 import { parseConversationId } from "./policy.ts";
 import { normalizeThreadId, type AgoraOutboundAttachment } from "./protocol.ts";
 
-/** Agora validates image magic bytes and rejects a post carrying anything else. */
+/** Agorbis validates image magic bytes and rejects a post carrying anything else. */
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -41,7 +41,7 @@ export async function sendAgoraText(params: {
     threadId: target.threadId,
     text: params.text,
   });
-  // This is Agora's correlated request id, not the stored message id.
+  // This is Agorbis's correlated request id, not the stored message id.
   return { messageId };
 }
 
@@ -59,14 +59,14 @@ async function readMedia(
     if (!response.ok) throw new Error(`could not fetch media (${response.status})`);
     const declared = Number(response.headers.get("content-length") ?? Number.NaN);
     if (Number.isFinite(declared) && declared > limitBytes) {
-      throw new Error("media exceeds the Agora file limit");
+      throw new Error("media exceeds the Agorbis file limit");
     }
     const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.byteLength > limitBytes) throw new Error("media exceeds the Agora file limit");
+    if (buffer.byteLength > limitBytes) throw new Error("media exceeds the Agorbis file limit");
     return buffer;
   }
   const info = await stat(mediaUrl);
-  if (info.size > limitBytes) throw new Error("media exceeds the Agora file limit");
+  if (info.size > limitBytes) throw new Error("media exceeds the Agorbis file limit");
   return readVia ? await readVia(mediaUrl) : await readFile(mediaUrl);
 }
 
@@ -83,9 +83,9 @@ export async function sendAgoraMedia(params: {
   const name = basename(new URL(params.mediaUrl, "file:///").pathname);
   const mime = IMAGE_MIME_BY_EXTENSION[extname(name).toLowerCase()];
   if (!mime) {
-    // A non-image attachment makes Agora reject the whole post, caption and
+    // A non-image attachment makes Agorbis reject the whole post, caption and
     // all, so refuse here where the caller can still send the text alone.
-    throw new Error("agora accepts image attachments only (png, jpeg, gif, webp)");
+    throw new Error("Agorbis accepts image attachments only (png, jpeg, gif, webp)");
   }
   const data = await readMedia(params.mediaUrl, account.maxFileBytes, params.readFile);
   const attachment: AgoraOutboundAttachment = {
@@ -99,6 +99,6 @@ export async function sendAgoraMedia(params: {
     text: params.text ?? "",
     attachments: [attachment],
   });
-  // This is Agora's correlated request id, not the stored message id.
+  // This is Agorbis's correlated request id, not the stored message id.
   return { messageId };
 }

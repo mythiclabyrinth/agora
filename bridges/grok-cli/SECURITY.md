@@ -1,6 +1,6 @@
 # Grok Build CLI bridge security
 
-This bridge allows Agora messages to cause an AI agent to read files, edit code,
+This bridge allows Agorbis messages to cause an AI agent to read files, edit code,
 and run commands on the bridge host. Treat membership in a channel containing
 Grok as access to that host within the configured restrictions.
 
@@ -39,7 +39,7 @@ Grok as access to that host within the configured restrictions.
   token, are never passed to grok or the commands it runs.
 - Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file
   and use `wss://` remotely. If a key may have leaked, revoke it or use
-  **Rotate manually** on the agent's **Access key** card in Agora: an
+  **Rotate manually** on the agent's **Access key** card in Agorbis: an
   automatic rotation keeps the old key valid until it completes.
 - On rotation the bridge saves the new key into the token file or the loaded
   `.env` it came from (atomic replace, read back, restored on failure where
@@ -55,7 +55,7 @@ Grok as access to that host within the configured restrictions.
   when untrusted text can reach it.
 - Inbound attachments are written to a fresh temporary directory with
   sanitized file names, added with `--add-dir` for that run only, and deleted
-  afterwards. Large files are fetched from Agora with the pairing token and no
+  afterwards. Large files are fetched from Agorbis with the pairing token and no
   redirects, and must match their advertised size.
 - A model can request a local image upload with the attachment sentinel,
   including after prompt injection. Resolved paths must stay inside the bound

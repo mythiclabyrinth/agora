@@ -44,7 +44,7 @@ function AgentAccessPolicy({ agent, onBack }: { agent: AgentSource["agents"][num
     <BackButton onClick={onBack} label="Back" />
     <div className="conn-access-title"><AgentAvatar agentId={agent.id} /><div><h3>{agent.name}</h3><AgentStatus live={agent.live} />{!agent.live && <p className="dim">Messages remain available in history</p>}</div></div>
     {!policy ? <p className="dim">Loading access…</p> : <>
-      <div className="conn-access-public"><span><strong>Public</strong><small>Everyone on this Agora can start a direct message</small></span>
+      <div className="conn-access-public"><span><strong>Public</strong><small>Everyone on this Agorbis can start a direct message</small></span>
         <button type="button" className="conn-switch" role="switch" aria-checked={policy.is_public}
           aria-label="Public agent direct messages" disabled={update.isPending}
           onClick={() => save(!policy.is_public, policy.grants)}><span /></button></div>
@@ -84,7 +84,7 @@ interface AddDefinition {
 const ADD_DEFINITIONS: AddDefinition[] = [
   {
     kind: "codex", logo: codexLogo, title: "Codex CLI", shortTitle: "Codex",
-    desc: "Continue Codex sessions and work on repositories from Agora.",
+    desc: "Continue Codex sessions and work on repositories from Agorbis.",
     defaultLabel: "Codex", local: true,
   },
   {
@@ -94,7 +94,7 @@ const ADD_DEFINITIONS: AddDefinition[] = [
   },
   {
     kind: "claude", logo: claudeLogo, title: "Claude Code", shortTitle: "Claude",
-    desc: "Continue Claude Code sessions from any Agora channel.",
+    desc: "Continue Claude Code sessions from any Agorbis channel.",
     defaultLabel: "Claude", local: true,
   },
   {
@@ -109,7 +109,7 @@ const ADD_DEFINITIONS: AddDefinition[] = [
   },
   {
     kind: "hermes", logo: hermesLogo, title: "Hermes", shortTitle: "Hermes",
-    desc: "Give Hermes secure access to join rooms in this Agora.",
+    desc: "Give Hermes secure access to join rooms in this Agorbis.",
     defaultLabel: "Hermes", guide: "/docs/agents/hermes.html",
   },
   {
@@ -119,7 +119,7 @@ const ADD_DEFINITIONS: AddDefinition[] = [
   },
   {
     kind: "pantheo", logo: pantheoLogo, title: "Pantheo instance", shortTitle: "Pantheo",
-    desc: "Link another server and make all of its Agora-enabled agents available.",
+    desc: "Link another server and make all of its Agorbis-enabled agents available.",
     defaultLabel: "",
   },
 ];
@@ -391,7 +391,7 @@ export function ConnectionsPane() {
       <div className="conn-intro conn-coding-intro">
         <span className="conn-kicker">Runs on your computer</span>
         <h3>Choose a coding agent</h3>
-        <p>Continue local coding sessions and repository work from Agora.</p>
+        <p>Continue local coding sessions and repository work from Agorbis.</p>
       </div>
       <div className="conn-cards coding">
         {(["codex", "cursor", "claude", "antigravity", "grok"] as const).map(kind => (
@@ -447,7 +447,7 @@ export function ConnectionsPane() {
           <p className="conn-setup-copy">
             {guide
               ? `Copy this token, then follow the complete ${definition.title} guide to configure and start it.`
-              : `Use this credential in ${definition.title}'s Agora settings.`}
+              : `Use this credential in ${definition.title}'s Agorbis settings.`}
           </p>
           <CommandBlock text={issued.token} label="Token" />
           {!definition.local && (

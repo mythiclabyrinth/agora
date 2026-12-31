@@ -6,6 +6,6 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Agora uses the microphone for voice messages and live voice conversations with agents.</string>
+	<string>Agorbis uses the microphone for voice messages and live voice conversations with agents.</string>
 </dict>
 </plist>

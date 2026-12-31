@@ -68,7 +68,7 @@ export function AttachmentBrowser() {
             </button>
             <a className="ago-x" href={fileUrl(item.id)} download={item.filename} title={`Download ${item.filename}`}><Icon name="download" /></a>
             {item.can_delete && <button className={`ago-x ${armed === item.id ? "armed" : ""}`}
-              title={armed === item.id ? "Click again to delete from Agora" : "Delete attachment"}
+              title={armed === item.id ? "Click again to delete from Agorbis" : "Delete attachment"}
               onClick={() => remove(item)}><Icon name="trash-2" /></button>}
           </div>
         ))}

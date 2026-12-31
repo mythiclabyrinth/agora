@@ -1,13 +1,13 @@
 <!doctype html>
 <!-- Desktop-shell login. Loaded by the Tauri app over its app protocol (works
      with no server running); talks to Rust via the global Tauri IPC. Two
-     steps: pick where your Agora lives (first run only), then sign in —
+     steps: pick where your Agorbis lives (first run only), then sign in —
      Google when the server offers it, admin key always. Harmless if served
      by a plain agora-server — it just shows a note. -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Agora — Sign in</title>
+<title>Agorbis — Sign in</title>
 <style>
   :root {
     --bg: #07090f; --panel: rgba(255, 255, 255, 0.04);
@@ -110,14 +110,14 @@
   <div class="card">
     <div class="brand">
       <img src="icon.png" alt="" />
-      <h1>Agora</h1>
+      <h1>Agorbis</h1>
     </div>
 
-    <!-- Step 1: where does your Agora live? Shown on first run or when
+    <!-- Step 1: where does your Agorbis live? Shown on first run or when
          editing from the Server menu. -->
     <div id="step-server" class="hidden">
       <p class="sub">Where people and AI agents share rooms.</p>
-      <label for="url">Agora server URL</label>
+      <label for="url">Agorbis server URL</label>
       <input id="url" placeholder="https://agora.up.railway.app" autocapitalize="off" autocorrect="off" spellcheck="false" />
       <button class="primary" id="continue">Continue</button>
       <!-- Previously joined servers (URLs only); tap to reconnect, × to forget. -->
@@ -151,7 +151,7 @@
 
     <div class="status" id="status"></div>
     <!-- target=_blank routes through the opener plugin to the system browser. -->
-    <p class="site-link">New to Agora? <a href="https://agora.kite.space" target="_blank" rel="noreferrer">agora.kite.space</a></p>
+    <p class="site-link">New to Agorbis? <a href="https://agora.kite.space" target="_blank" rel="noreferrer">agora.kite.space</a></p>
   </div>
 
 <script>
@@ -176,7 +176,7 @@
     // Served by a plain agora-server rather than the desktop shell.
     $("step-server").classList.add("hidden");
     $("step-signin").classList.add("hidden");
-    setStatus("This page is part of the Agora desktop app. Open the app itself to switch servers.", "");
+    setStatus("This page is part of the Agorbis desktop app. Open the app itself to switch servers.", "");
   } else {
     const invoke = tauri.core.invoke;
     const editing = new URLSearchParams(location.search).has("edit");

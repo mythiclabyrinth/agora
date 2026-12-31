@@ -43,7 +43,7 @@ async function startServer(): Promise<Server> {
     .map((p) => join(REPO_ROOT, "target", p, "agora-server"))
     .find(existsSync);
 
-  // Pin a random high port via config.json (a desktop Agora often holds the
+  // Pin a random high port via config.json (a desktop Agorbis often holds the
   // default 4470); retry a couple of times in case of a collision.
   let lastErr = "";
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -66,7 +66,7 @@ async function startServer(): Promise<Server> {
         );
         timeout.unref();
         const scan = () => {
-          const addr = /Agora ready at (http:\/\/[^\s]+)/.exec(out);
+          const addr = /Agorbis ready at (http:\/\/[^\s]+)/.exec(out);
           const token = /Admin key: ([0-9a-f]+)/.exec(out);
           if (addr && token) {
             clearTimeout(timeout);

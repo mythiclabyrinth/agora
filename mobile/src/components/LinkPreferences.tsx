@@ -34,7 +34,7 @@ export function LinkPreferences({
     detail: string;
     disabled?: boolean;
   }[] = [
-    { value: "in-app", label: "In-app browser", detail: "Stay inside Agora" },
+    { value: "in-app", label: "In-app browser", detail: "Stay inside Agorbis" },
     { value: "system", label: "System browser", detail: "Your device default" },
     {
       value: "chrome",

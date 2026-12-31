@@ -387,7 +387,7 @@ export default function SearchScreen({ initialQuery = "" }: { initialQuery?: str
           <Pressable style={styles.askRow} onPress={startAsk}>
             <Icon icon={Sparkles} size={17} color={colors.a1} />
             <Text style={styles.askRowText} numberOfLines={1}>
-              Ask Agora AI: <Text style={styles.askRowQuery}>{input.trim()}</Text>
+              Ask Agorbis AI: <Text style={styles.askRowQuery}>{input.trim()}</Text>
             </Text>
           </Pressable>
         );

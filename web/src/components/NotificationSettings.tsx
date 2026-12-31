@@ -49,6 +49,6 @@ export function NotificationSettings() {
         </span>
       </label>
     </div>}
-    <p className="appearance-note"><Icon name="info" /> Saved in this browser or app only. Other browsers and Agora apps keep their own setting.</p>
+    <p className="appearance-note"><Icon name="info" /> Saved in this browser or app only. Other browsers and Agorbis apps keep their own setting.</p>
   </section>;
 }

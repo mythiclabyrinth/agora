@@ -6,7 +6,7 @@ Press **⌘/** on Mac or **Ctrl+/** on Windows and Linux to open the searchable 
 | --- | --- | --- | --- |
 | Keyboard shortcuts (`help.sheet`) | ⌘/ | Ctrl+/ | ? |
 | Search conversations (`search`) | ⌘K | Ctrl+K | |
-| Ask Agora (Jarvis mode) (`jarvis.open`) | ⌘J | Ctrl+J | |
+| Ask Agorbis (Jarvis mode) (`jarvis.open`) | ⌘J | Ctrl+J | |
 | Go to Inbox (`nav.inbox`) | | | G I |
 | Go to Unreads (`nav.unreads`) | ⌘⇧U | Ctrl+Shift+U | G U |
 | Go to Threads (`nav.threads`) | ⌘⇧L | Ctrl+Shift+L | G T |
@@ -44,7 +44,7 @@ Press **⌘/** on Mac or **Ctrl+/** on Windows and Linux to open the searchable 
 | Pan or move between images (`image.arrows`) | ← ↑ ↓ → | ← ↑ ↓ → | |
 | Close image preview (`image.close`) | Esc | Esc | |
 
-In a channel or thread composer, press Esc to leave the text box; then shortcut keys like G U work. Click in the messages or press Enter to type again. After clicking in the messages, letters such as "guys" go into the composer. If G starts a sequence but no valid second key follows within one second, it goes into the draft. A second Esc after leaving the channel composer marks that channel read, even when a thread is open; a second Esc after leaving the thread composer closes the thread. In the Inbox, [ and ] move between tabs, skipping Drafts when syncing is off, and 1–4 select the unread filters. In the Talk to picker, use ↑/↓ to move, Space or Enter to select, 1–9 to select an agent by position, M to switch the thread's require-mention setting, and Esc to close. Voice shortcuts appear only when voice input is enabled. ⌘J or Ctrl+J opens the Agora assistant (Jarvis mode) and appears only when an admin has set up Jarvis (Settings → Features → Jarvis, with a ChatGPT, OpenAI or Anthropic credential).
+In a channel or thread composer, press Esc to leave the text box; then shortcut keys like G U work. Click in the messages or press Enter to type again. After clicking in the messages, letters such as "guys" go into the composer. If G starts a sequence but no valid second key follows within one second, it goes into the draft. A second Esc after leaving the channel composer marks that channel read, even when a thread is open; a second Esc after leaving the thread composer closes the thread. In the Inbox, [ and ] move between tabs, skipping Drafts when syncing is off, and 1–4 select the unread filters. In the Talk to picker, use ↑/↓ to move, Space or Enter to select, 1–9 to select an agent by position, M to switch the thread's require-mention setting, and Esc to close. Voice shortcuts appear only when voice input is enabled. ⌘J or Ctrl+J opens the Agorbis assistant (Jarvis mode) and appears only when an admin has set up Jarvis (Settings → Features → Jarvis, with a ChatGPT, OpenAI or Anthropic credential).
 
 G S now opens Schedules; use G , or ⌘⇧, / Ctrl+Shift+, for Settings. G D appears only when synced drafts are enabled. The image preview uses + or = to zoom in, − to zoom out, 0 to reset, arrow keys to pan when zoomed or switch images, and Esc to close.
 
@@ -54,4 +54,4 @@ In the desktop app, ⌘, on Mac or Ctrl+, on Linux also opens Settings.
 
 ## Change a shortcut
 
-Open **Settings → Keyboard**, select **Change**, and press a new key combination. Escape cancels, Backspace turns the shortcut off, and Reset restores its default. Shortcuts are saved on this device. The app blocks keys reserved by the browser or operating system, checks for conflicts with other Agora actions, and asks before replacing a conflicting binding. Sequences and Escape behavior have fixed bindings.
+Open **Settings → Keyboard**, select **Change**, and press a new key combination. Escape cancels, Backspace turns the shortcut off, and Reset restores its default. Shortcuts are saved on this device. The app blocks keys reserved by the browser or operating system, checks for conflicts with other Agorbis actions, and asks before replacing a conflicting binding. Sequences and Escape behavior have fixed bindings.
