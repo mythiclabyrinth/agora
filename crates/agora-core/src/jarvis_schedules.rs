@@ -486,7 +486,7 @@ impl ToolCtx<'_> {
         Ok(json!({"draft_id": draft.id, "status": "awaiting_user_confirmation", "destination": destination,
             "cadence": spoken_cadence(&checked.schedule, &tz),
 "first_run": local_ts(checked.run_at, &tz), "text": draft.final_text(None), "time_note": time_note,
-            "note": "Not scheduled yet. Agora reads it back and asks the user to confirm; they press Schedule or approve it, which is checked separately."}))
+            "note": "Not scheduled yet. Agorbis reads it back and asks the user to confirm; they press Schedule or approve it, which is checked separately."}))
     }
 
     /// `draft_schedule_change`: pause / resume / cancel / retime one of the
@@ -524,7 +524,7 @@ impl ToolCtx<'_> {
         };
         let card = schedule_change_draft(self, id, action, change, time_note, None, emit)?;
         Ok(json!({"draft_id": card["draft_id"], "status": "awaiting_user_confirmation", "change": card["summary"],
-            "time_note": card["time_note"], "note": "Not changed yet. Agora reads it back and asks the user to confirm."}))
+            "time_note": card["time_note"], "note": "Not changed yet. Agorbis reads it back and asks the user to confirm."}))
     }
 }
 

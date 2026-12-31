@@ -1,11 +1,11 @@
 # Cursor CLI bridge
 
-Agora also bundles a responsive Cursor CLI setup and configuration guide at
-`/docs/coding-agents/cursor.html` in every running Agora.
-Open **Agents → Add agent → Coding agents → Cursor CLI → Setup guide** in a running Agora
+Agorbis also bundles a responsive Cursor CLI setup and configuration guide at
+`/docs/coding-agents/cursor.html` in every running Agorbis.
+Open **Agents → Add agent → Coding agents → Cursor CLI → Setup guide** in a running Agorbis
 for the rendered version matching that installation.
 
-Continue local Cursor CLI sessions from Agora, switch models per channel, and
+Continue local Cursor CLI sessions from Agorbis, switch models per channel, and
 run Cursor against repositories on the machine where this bridge is running.
 This controls **Cursor CLI sessions**, not chats open in the Cursor desktop IDE.
 Both can edit the same files, but Cursor currently stores their conversations
@@ -13,7 +13,7 @@ separately.
 
 ## Running on Windows
 
-The bridge requires a working `agent` CLI. Native Windows authentication and live runs with this vendor CLI are unverified. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+The bridge requires a working `agent` CLI. Native Windows authentication and live runs with this vendor CLI are unverified. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agorbis instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
@@ -34,7 +34,7 @@ pip install websockets
 
 ## Setup
 
-1. In Agora, open **Agents → Add agent** and create an agent pairing token.
+1. In Agorbis, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`,
    `AGORA_PAIRING_TOKEN`, and at least one `CURSOR_ALLOWED_ROOTS` directory.
 3. Start the bridge on the computer containing your repositories:
@@ -43,7 +43,7 @@ pip install websockets
    python3 bridges/cursor-cli/bridge.py
    ```
 
-4. Add **Cursor** to an Agora channel and start a session:
+4. Add **Cursor** to an Agorbis channel and start a session:
 
    ```text
    /new /Users/you/code/project
@@ -52,21 +52,21 @@ pip install websockets
    Investigate and fix the failing authentication test
    ```
 
-The bridge dials out to Agora, so no inbound port needs to be opened on the
+The bridge dials out to Agorbis, so no inbound port needs to be opened on the
 computer. Keep the computer awake and the bridge running for remote access.
 
 ## Key rotation
 
-An admin can replace this bridge's pairing key from the agent's profile card in Agora (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agora it can rotate automatically. Agora then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
+An admin can replace this bridge's pairing key from the agent's profile card in Agorbis (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agorbis it can rotate automatically. Agorbis then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
 
-A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agora shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
+A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agorbis shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
 | `/sessions [n]` | List locally discoverable Cursor CLI sessions |
-| `/use <n \| session-id>` | Bind the Agora channel/thread to a session |
+| `/use <n \| session-id>` | Bind the Agorbis channel/thread to a session |
 | `/new <dir>` | Start a fresh session under an allowed root |
 | `/worktree <repo> [branch]` | Create and bind an isolated Git worktree |
 | `/worktree show` / `/worktree remove [shared\|force]` | Inspect or remove the thread's worktree. `shared` safely moves other conversations back to the base repo and refuses dirty or unmerged work; `force` discards uncommitted changes and can delete an unmerged branch. |
@@ -83,7 +83,7 @@ Channels that ran `/model <alias>` before aliases floated stored the resolved
 id, so they stay pinned to it; run `/model <alias>` once to make them follow
 new versions.
 
-Cursor's `stream-json` output drives Agora typing, progress, final replies, and
+Cursor's `stream-json` output drives Agorbis typing, progress, final replies, and
 session-ID tracking. Attachments are staged in a temporary directory and their
 paths are included in the prompt.
 
@@ -99,19 +99,19 @@ main-chat turns completed before the copy, including turns after the thread
 root; a busy main session finishes first. Each arriving message waits up to 90
 seconds, capped at 180 seconds from the first message in that thread. Cursor does not publish a session
 copy command or storage format. If the copy fails, the bridge starts a fresh
-session with recent main-chat messages from Agora. Both conversations share
+session with recent main-chat messages from Agorbis. Both conversations share
 project files. Use `/worktree <repo>` in the thread for a separate folder and
 a fresh session there. `/use` and `/new` in the thread replace its binding.
 `--no-history` disables the fallback history fetch.
 
 ## Scheduled messages
 
-Ask Cursor to post something later, or on a repeat, and it sets up an Agora
+Ask Cursor to post something later, or on a repeat, and it sets up an Agorbis
 schedule for you:
 
 > @cursor every weekday at 07:00 UTC, post "@cursor morning check" here
 
-Agora fires the schedule as **you** (the person who asked), once, every N
+Agorbis fires the schedule as **you** (the person who asked), once, every N
 minutes/hours, or on a 5-field UTC cron rule. Cursor answers that turn with a
 request the bridge intercepts (it is never posted) and sends as a
 `schedule_request`, authorised by the server-issued `turn_id` on the message it
@@ -128,7 +128,7 @@ enabled. `/mode plan` and `/mode ask` are read-only. `/mode force` is unavailabl
 unless the bridge starts with `CURSOR_ALLOW_FORCE=1`.
 
 `CURSOR_DISABLE_SANDBOX=1` disables the sandbox for every channel and should
-only be used on a trusted, single-user Agora. It cannot be toggled from chat.
+only be used on a trusted, single-user Agorbis. It cannot be toggled from chat.
 `/new` is disabled until `CURSOR_ALLOWED_ROOTS` is configured, and paths are
 resolved before checking them to prevent `..` or symlink escapes.
 
@@ -137,7 +137,7 @@ See [SECURITY.md](SECURITY.md) before exposing the agent to other users.
 **Outbound images** are automatic. Cursor is told it can end a reply with
 `<<<AGORA_ATTACH>>> /absolute/path` (one line per image); the bridge strips
 those lines, validates up to five PNG/JPEG/GIF/WebP/HEIC/HEIF/AVIF files, and
-posts them as native Agora attachments. `AGORA_MAX_FILE_MB` controls the local
+posts them as native Agorbis attachments. `AGORA_MAX_FILE_MB` controls the local
 preflight limit and should match the server's `max_file_mb` (default 10).
 
 ## Configuration
@@ -169,7 +169,7 @@ one prompt; each peer turn runs as its own prompt. At most five peer turns can
 wait, within the overall 20-message queue limit. Later peer posts are saved as
 context without a reaction or notice; a full queue still gives human messages
 🚫 and the queue-full notice. Agent senders do not receive reactions, so they
-cannot tell whether their post was queued or saved as context. Agora's
+cannot tell whether their post was queued or saved as context. Agorbis's
 `scheduled: true` flag resets the server's agent relay streak; bridge queueing
 does not depend on it. The local `AGORA_PEER_AGENTS` allowlist still gates peer
 turns. `/stop` removes queued peer turns from the queue but keeps their text as

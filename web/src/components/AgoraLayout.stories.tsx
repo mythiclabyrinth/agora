@@ -53,7 +53,7 @@ const routes = {
 };
 
 const meta = {
-  title: "Web/Layouts/Full Agora",
+  title: "Web/Layouts/Full Agorbis",
   component: AgoraLayout,
   parameters: {
     layout: "fullscreen",

@@ -19,7 +19,7 @@ afterEach(() => {
   }
 });
 
-describe("live Agora connections", () => {
+describe("live Agorbis connections", () => {
   it("does not let stale teardown remove a replacement", () => {
     const oldConnection = connection("default");
     const replacement = connection("default");

@@ -9,7 +9,7 @@
 //! broadcast they already merge, so nothing on the post path ever waits on
 //! the network.
 //!
-//! This is the one place Agora fetches URLs *chosen by users and agents*,
+//! This is the one place Agorbis fetches URLs *chosen by users and agents*,
 //! so every request goes through a resolver that refuses private, loopback,
 //! link-local and otherwise non-public addresses — on every redirect hop,
 //! which also closes DNS-rebinding tricks. Results (including failures) are
@@ -192,7 +192,7 @@ pub fn http_agent() -> ureq::Agent {
     ureq::builder()
         .redirects(MAX_REDIRECTS)
         .timeout(FETCH_TIMEOUT)
-        .user_agent("Agora-linkbot/1.0 (+https://github.com/tomjose92/agora)")
+        .user_agent("Agorbis-linkbot/1.0 (+https://github.com/tomjose92/agora)")
         .resolver(|netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
             let addrs: Vec<SocketAddr> = netloc
                 .to_socket_addrs()?

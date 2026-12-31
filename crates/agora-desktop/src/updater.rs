@@ -30,7 +30,7 @@ pub async fn check_on_startup(handle: AppHandle, notify: impl Fn(&str, &str)) {
                 Ok(()) => {
                     tracing::info!("update {version} installed; applies on next launch");
                     notify(
-                        "Agora updated",
+                        "Agorbis updated",
                         &format!("Version {version} is installed and will run from the next launch."),
                     );
                 }
@@ -51,7 +51,7 @@ pub async fn check_from_menu(handle: AppHandle) {
         Ok(None) => {
             handle
                 .dialog()
-                .message(format!("You're up to date. Agora {current} is the latest version."))
+                .message(format!("You're up to date. Agorbis {current} is the latest version."))
                 .title("Software Update")
                 .blocking_show();
         }
@@ -72,7 +72,7 @@ async fn install_with_consent(handle: &AppHandle, update: Update, current: &str)
     let install = handle
         .dialog()
         .message(format!(
-            "Agora {version} is available (you have {current}).\n\nDownload and install now?"
+            "Agorbis {version} is available (you have {current}).\n\nDownload and install now?"
         ))
         .title("Update Available")
         .buttons(MessageDialogButtons::OkCancelCustom("Install".into(), "Later".into()))
@@ -92,8 +92,8 @@ async fn install_with_consent(handle: &AppHandle, update: Update, current: &str)
     let restart = handle
         .dialog()
         .message(format!(
-            "Agora {version} is installed. Restart now to finish updating? \
-             If you choose Later, it applies the next time Agora starts."
+            "Agorbis {version} is installed. Restart now to finish updating? \
+             If you choose Later, it applies the next time Agorbis starts."
         ))
         .title("Update Installed")
         .buttons(MessageDialogButtons::OkCancelCustom("Restart Now".into(), "Later".into()))

@@ -1,4 +1,4 @@
-//! Move an Agora between machines: export the data dir as a tar.gz, stage an
+//! Move an Agorbis between machines: export the data dir as a tar.gz, stage an
 //! import, apply it at boot.
 //!
 //! The archive carries `manifest.json` + `agora.db` + `agora_files/` — never
@@ -79,7 +79,7 @@ pub fn inspect_archive(bytes: &[u8]) -> anyhow::Result<Value> {
         }
     }
     let manifest = manifest
-        .ok_or_else(|| anyhow::anyhow!("archive has no manifest.json — not an Agora export"))?;
+        .ok_or_else(|| anyhow::anyhow!("archive has no manifest.json — not an Agorbis export"))?;
     let format = manifest["format"].as_u64().unwrap_or(0);
     anyhow::ensure!(
         format == FORMAT_VERSION,
@@ -188,7 +188,7 @@ mod tests {
     fn export_import_round_trip() {
         let src = tempfile::tempdir().unwrap();
         let store = seeded_store(src.path());
-        let archive = export_archive(&store, "src-id", "Source Agora").unwrap();
+        let archive = export_archive(&store, "src-id", "Source Agorbis").unwrap();
 
         let manifest = inspect_archive(&archive).unwrap();
         assert_eq!(manifest["counts"]["groups"], 1);

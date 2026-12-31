@@ -3,7 +3,10 @@
     "targets": ["deb", "appimage"],
     "linux": {
       "deb": {
-        "depends": ["libayatana-appindicator3-1"]
+        "depends": ["libayatana-appindicator3-1"],
+        "provides": ["agora"],
+        "replaces": ["agora"],
+        "conflicts": ["agora"]
       },
       "appimage": {
         "bundleMediaFramework": true

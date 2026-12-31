@@ -66,13 +66,13 @@ export const WakeError: Story = {
   parameters: {
     setup: () => useJarvis.setState({
       enabled: true, phase: "armed", wake: "error",
-      wakeError: "Microphone access is off. Allow it for Agora to use the wake word.",
+      wakeError: "Microphone access is off. Allow it for Agorbis to use the wake word.",
     }),
   },
   play: async ({ canvasElement }) => {
     const chip = await within(canvasElement).findByRole("button", { name: "Jarvis mode" });
     expect(chip).toHaveClass("is-on", "is-error");
-    expect(chip.title).toMatch(/^Microphone access is off\. Allow it for Agora to use the wake word\./);
+    expect(chip.title).toMatch(/^Microphone access is off\. Allow it for Agorbis to use the wake word\./);
   },
 };
 

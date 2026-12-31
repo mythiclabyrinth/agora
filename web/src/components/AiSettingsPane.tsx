@@ -354,7 +354,7 @@ function JarvisFeatures({ data }: { data: InstanceAiJarvis }) {
         enabled={data.enabled}
         onEnabled={enabled => save({ enabled })}
       />
-      <p className="conn-hint">The Agora assistant: catches you up, searches, and drafts messages for you to send.</p>
+      <p className="conn-hint">The Agorbis assistant: catches you up, searches, and drafts messages for you to send.</p>
       <div className="ai-row">
         <label>Provider</label>
         <select

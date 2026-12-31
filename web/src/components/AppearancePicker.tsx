@@ -30,7 +30,7 @@ export function AppearancePicker() {
       </label>)}
     </fieldset>
     <p className="appearance-note"><Icon name="info" /> {preference === "system"
-      ? `Your device is currently using ${resolved} mode. Agora will follow changes automatically.`
+      ? `Your device is currently using ${resolved} mode. Agorbis will follow changes automatically.`
       : "Switch anytime. Your conversations and unsent messages stay exactly where they are."}</p>
   </section>;
 }

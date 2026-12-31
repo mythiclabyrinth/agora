@@ -1,4 +1,4 @@
-/* Jarvis mode client: the Agora assistant's streaming turn endpoint
+/* Jarvis mode client: the Agorbis assistant's streaming turn endpoint
    (POST /api/jarvis/turn, Server-Sent Events) and the draft edit/confirm/
    cancel calls. Shapes mirror crates/agora-core/src/jarvis.rs. */
 

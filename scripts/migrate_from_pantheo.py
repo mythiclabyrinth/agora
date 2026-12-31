@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Migrate a Pantheo in-process Agora database into a standalone Agora app.
+"""Migrate a Pantheo in-process Agorbis database into a standalone Agorbis app.
 
-Before Agora became its own application, Pantheo hosted it in-process and kept
+Before Agorbis became its own application, Pantheo hosted it in-process and kept
 its state at ``data/agora.db`` (+ attachment bytes in ``data/agora_files/``).
 The standalone app's schema is a faithful port of that store, so this script
 copies everything across: groups, channels, memberships, messages (threads

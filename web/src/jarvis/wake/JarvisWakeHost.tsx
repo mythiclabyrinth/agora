@@ -76,7 +76,7 @@ export function JarvisWakeHost() {
         const denied = err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError");
         const missing = err instanceof DOMException && err.name === "NotFoundError";
         useJarvis.getState().setWake("error", denied
-          ? "Microphone access is off. Allow it for Agora to use the wake word."
+          ? "Microphone access is off. Allow it for Agorbis to use the wake word."
           : missing ? "No microphone found for the wake word."
           : (err as Error)?.message || "The wake word could not start.");
       },

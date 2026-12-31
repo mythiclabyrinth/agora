@@ -216,7 +216,7 @@ export default function SettingsScreen() {
           <View style={styles.profileAvatar}><Text style={styles.profileInitial}>{(me.data?.display_name || me.data?.username || "A").slice(0, 1).toUpperCase()}</Text></View>
           <View style={{ flex: 1, gap: space.xs }}>
             <Text style={styles.profileName}>{me.data?.display_name || me.data?.username || "Your account"}</Text>
-            <Text style={styles.meta}>{me.data?.username ? `@${me.data.username}` : "Connected to Agora"}</Text>
+            <Text style={styles.meta}>{me.data?.username ? `@${me.data.username}` : "Connected to Agorbis"}</Text>
           </View>
           {instanceAdmin ? <View style={styles.role}><Icon icon={ShieldCheck} size={14} color={colors.a2} /><Text style={styles.roleText}>Admin</Text></View> : null}
         </View>
@@ -249,7 +249,7 @@ export default function SettingsScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.agentHubTitle}>Instance settings</Text>
                 <Text style={styles.meta}>
-                  Voice, Ask AI providers, and credentials for this Agora.
+                  Voice, Ask AI providers, and credentials for this Agorbis.
                 </Text>
               </View>
               <Icon icon={ChevronRight} size={18} color={colors.faint} />
@@ -276,7 +276,7 @@ export default function SettingsScreen() {
           {/* Switching instances forgets the URL too — full onboarding next time. */}
           <View style={styles.row}>
             <Text style={[styles.meta, { flex: 1 }]}>
-              Connect this app to a different Agora server.
+              Connect this app to a different Agorbis server.
             </Text>
             <ArmedButton
               label="Switch server"
@@ -302,7 +302,7 @@ export default function SettingsScreen() {
           <View style={styles.row}>
             <View style={{ flex: 1 }}>
               <Text style={styles.name}>
-                Agora {appVersion} (build {appBuild})
+                Agorbis {appVersion} (build {appBuild})
               </Text>
             </View>
             {hasStoreListing() && (
@@ -353,7 +353,7 @@ export default function SettingsScreen() {
           {hasStoreListing() && (
             <View style={styles.row}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.name}>Enjoying Agora?</Text>
+                <Text style={styles.name}>Enjoying Agorbis?</Text>
                 <Text style={styles.meta}>
                   Ratings help invited teammates find the right app in the store.
                 </Text>
@@ -361,10 +361,10 @@ export default function SettingsScreen() {
               <Pressable
                 style={styles.linkBtn}
                 accessibilityRole="link"
-                accessibilityLabel="Rate Agora on the App Store"
+                accessibilityLabel="Rate Agorbis on the App Store"
                 onPress={() => void openWriteReviewUrl()}
               >
-                <Text style={styles.linkBtnText}>Rate Agora</Text>
+                <Text style={styles.linkBtnText}>Rate Agorbis</Text>
               </Pressable>
             </View>
           )}

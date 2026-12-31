@@ -1,5 +1,5 @@
 /* The detection policy, ported from the ESP32 desk (Esp32Agent/Wake.cpp and
-   Board.h) so a model behaves the same in Agora as on the board:
+   Board.h) so a model behaves the same in Agorbis as on the board:
 
    - the frontend runs on every 10 ms block, even while deaf, so its noise
      estimate keeps up with the room; only the models wait;
@@ -11,7 +11,7 @@
    - with several models, the first crossing waits ARBITRATE_MS for the
      others and the highest window mean wins (wakeArbitrate);
    - a detection resets the windows and starts a refractory period;
-   - holdOff(ms) deafens it around sounds Agora itself makes (there is no
+   - holdOff(ms) deafens it around sounds Agorbis itself makes (there is no
      echo cancellation in the loop).
 
    Added for the browser: an energy VAD gates the models (not the frontend).

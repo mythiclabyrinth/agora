@@ -46,9 +46,9 @@ async fn check_enabled(base: &str) -> Result<(), String> {
             .map_err(|e| format!("could not reach the server: {e}"))?;
         let text = response
             .into_string()
-            .map_err(|_| "unexpected response — is that an Agora server?".to_string())?;
+            .map_err(|_| "unexpected response — is that an Agorbis server?".to_string())?;
         let body: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|_| "unexpected response — is that an Agora server?".to_string())?;
+            .map_err(|_| "unexpected response — is that an Agorbis server?".to_string())?;
         if body["google"]["enabled"] == serde_json::Value::Bool(true) {
             Ok(())
         } else {
@@ -98,7 +98,7 @@ fn wait_for_callback(listener: TcpListener) -> Result<String, String> {
                         &mut stream,
                         true,
                         "You're signed in",
-                        "Agora is opening on your desktop — you can close this tab.",
+                        "Agorbis is opening on your desktop — you can close this tab.",
                     );
                     return Ok(token.clone());
                 }
@@ -145,7 +145,7 @@ fn respond(stream: &mut std::net::TcpStream, ok: bool, title: &str, detail: &str
     };
     let badge_color = if ok { "#4ade80" } else { "#f87171" };
     let page = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Agora</title><style>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Agorbis</title><style>\
          body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
          background:#07090f;color:#eceef4;font:15px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}}\
          .card{{width:min(400px,92vw);text-align:center;background:rgba(255,255,255,.04);\

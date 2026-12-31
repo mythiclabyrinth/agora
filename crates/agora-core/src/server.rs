@@ -636,7 +636,7 @@ fn avatar_response_headers(data: &[u8], declared: Option<&str>) -> Option<Header
 
 /// App-wide CSP. Deliberately framing-only: no script/style/connect rules,
 /// so maps, Mermaid, voice and other features that load third-party
-/// resources keep working. It exists to stop other sites embedding Agora.
+/// resources keep working. It exists to stop other sites embedding Agorbis.
 const APP_CSP: &str = "frame-ancestors 'none'";
 
 /// Security headers on every response. Each is only added if the handler
@@ -3372,7 +3372,7 @@ struct VoicePostJob {
 
 /// Detach transcription and posting from the HTTP response future. Once the
 /// complete multipart body has arrived, a client disconnect must not discard
-/// a transcript that Agora has already paid to produce. The completion log is
+/// a transcript that Agorbis has already paid to produce. The completion log is
 /// the reliable ingestion boundary: a start without it means the handler did
 /// not receive a complete body (the best-effort incomplete warning may not run
 /// when the transport drops the handler future). `request_bytes` is often
@@ -5140,7 +5140,7 @@ async fn forget_agent(
 }
 
 /// PUT /api/admin/agents/{id}/tts — instance-admin accent/voice for agents
-/// Agora owns (dial-in / pairing). Pantheo agents are rejected; edit those
+/// Agorbis owns (dial-in / pairing). Pantheo agents are rejected; edit those
 /// on the Pantheo Agents page so hello stays the source of truth.
 async fn update_agent_tts_settings(
     State(state): State<AppState>,
@@ -6328,7 +6328,7 @@ async fn capture_codex_loopback(expected_state: &str) -> Result<String, String> 
             .await;
         return Err("OAuth state mismatch on loopback callback".into());
     }
-    let body = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><title>Agora</title><p>Codex OAuth complete. This tab should close automatically.</p><script>window.close();</script>";
+    let body = b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><title>Agorbis</title><p>Codex OAuth complete. This tab should close automatically.</p><script>window.close();</script>";
     let _ = socket.write_all(body).await;
     Ok(code)
 }
@@ -6472,7 +6472,7 @@ async fn import_data(
     if !replace && !state.hub.store.list_groups().is_empty() {
         return Err(err(
             StatusCode::CONFLICT,
-            "This Agora already has data; pass ?replace=true to overwrite it",
+            "This Agorbis already has data; pass ?replace=true to overwrite it",
         ));
     }
     let mut archive: Option<Vec<u8>> = None;
@@ -6623,7 +6623,7 @@ struct PairingTokenStatus<'a> {
     auto_rotate: AutoRotate,
 }
 
-/// Whether Agora can push a new key to this pairing's bridge itself.
+/// Whether Agorbis can push a new key to this pairing's bridge itself.
 #[derive(serde::Serialize, Debug, Clone)]
 struct AutoRotate {
     ok: bool,
@@ -8275,7 +8275,7 @@ mod tests {
         let (mut state, dir) = test_state();
         let ui = dir.path().join("ui");
         std::fs::create_dir(&ui).unwrap();
-        std::fs::write(ui.join("index.html"), b"<main>agora spa</main>").unwrap();
+        std::fs::write(ui.join("index.html"), b"<main>agorbis spa</main>").unwrap();
         state.ui_dir = Some(ui);
         let app = router(state);
 
@@ -8287,7 +8287,7 @@ mod tests {
                 .unwrap();
             assert_eq!(deep.status(), StatusCode::OK, "{path}");
             let body = to_bytes(deep.into_body(), 1024).await.unwrap();
-            assert_eq!(&body[..], b"<main>agora spa</main>");
+            assert_eq!(&body[..], b"<main>agorbis spa</main>");
         }
 
         for path in ["/api/not-a-route", "/assets/not-a-real-file.js"] {
@@ -12834,7 +12834,7 @@ mod tests {
         let mut brain = scripted(vec![
             call("c1", "draft_schedule", json!({"channel_id": f.team, "text": "weekly sync", "mentions": ["helper"],
                 "schedule": {"kind": "interval", "seconds": 604_800}})),
-            say("unused: Agora asks itself"),
+            say("unused: Agorbis asks itself"),
         ]);
         let events = jarvis_turn_events(&f, "ana", conv, &mut brain, "every week remind helper about the sync");
         let done = of_type(&events, "done")[0]["text"].as_str().unwrap().to_string();
@@ -13410,11 +13410,11 @@ mod tests {
         assert!(words.chars().count() <= 321);
         assert!(words.find("Helper Bot").unwrap() < words.find("#general").unwrap(), "agents and DMs first: {words}");
         assert!(crate::jarvis::is_vocabulary_echo(&words, &words));
-        assert!(crate::jarvis::is_vocabulary_echo(" \"agora workspace names: #general", &words));
+        assert!(crate::jarvis::is_vocabulary_echo(" \"Agorbis workspace names: #general", &words));
         // Only the hint's own list, in order, counts: a few names as a request don't.
         assert!(!crate::jarvis::is_vocabulary_echo("Helper Bot, #general.", &words), "{words}");
-        assert!(crate::jarvis::is_vocabulary_echo("A, B, C.", "Agora workspace names: A, B, C, D."));
-        assert!(!crate::jarvis::is_vocabulary_echo("B, A, C", "Agora workspace names: A, B, C, D."));
+        assert!(crate::jarvis::is_vocabulary_echo("A, B, C.", "Agorbis workspace names: A, B, C, D."));
+        assert!(!crate::jarvis::is_vocabulary_echo("B, A, C", "Agorbis workspace names: A, B, C, D."));
         assert!(!crate::jarvis::is_vocabulary_echo("open the general channel", &words));
         assert!(!crate::jarvis::is_vocabulary_echo("Helper Bot", &words), "one name can be a real request");
         // Names that read like instructions are left out.

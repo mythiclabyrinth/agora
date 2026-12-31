@@ -60,7 +60,7 @@ const definitions: Definition[] = [
     kind: "codex",
     title: "Codex CLI",
     shortTitle: "Codex",
-    description: "Continue Codex sessions and work on repositories from Agora.",
+    description: "Continue Codex sessions and work on repositories from Agorbis.",
     defaultLabel: "Codex",
     local: true,
     image: require("../../assets/agents/codex.png"),
@@ -78,7 +78,7 @@ const definitions: Definition[] = [
     kind: "claude",
     title: "Claude Code",
     shortTitle: "Claude",
-    description: "Continue Claude Code sessions from any Agora channel.",
+    description: "Continue Claude Code sessions from any Agorbis channel.",
     defaultLabel: "Claude",
     local: true,
     image: require("../../assets/agents/claude.png"),
@@ -105,7 +105,7 @@ const definitions: Definition[] = [
     kind: "hermes",
     title: "Hermes",
     shortTitle: "Hermes",
-    description: "Give Hermes secure access to join rooms in this Agora.",
+    description: "Give Hermes secure access to join rooms in this Agorbis.",
     defaultLabel: "Hermes",
     guide: "/docs/agents/hermes.html",
     image: require("../../assets/agents/hermes.png"),
@@ -124,7 +124,7 @@ const definitions: Definition[] = [
     title: "Pantheo instance",
     shortTitle: "Pantheo",
     description:
-      "Link another server and make all of its Agora-enabled agents available.",
+      "Link another server and make all of its Agorbis-enabled agents available.",
     defaultLabel: "",
     image: require("../../assets/agents/pantheo.png"),
   },
@@ -420,7 +420,7 @@ export function AddAgentFlow({
             Choose a coding agent
           </Text>
           <Text style={styles.heroCopy}>
-            Continue local coding sessions and repository work from Agora.
+            Continue local coding sessions and repository work from Agorbis.
           </Text>
         </View>
         <View style={styles.grid}>
@@ -542,7 +542,7 @@ export function AddAgentFlow({
         <Text style={styles.heroCopy}>
           {guideUrl
             ? "Carry this access credential to your computer, then follow the setup guide to configure and start the agent."
-            : "Use this credential in the agent’s Agora settings."}
+            : "Use this credential in the agent’s Agorbis settings."}
         </Text>
         <Text style={styles.label}>Access token</Text>
         <Credential label="Token" value={issued} />
@@ -666,7 +666,7 @@ function NativeAgentAccess({ agent, onBack }: { agent: AgentSource["agents"][num
     <Pressable style={styles.backRow} onPress={onBack}><ChevronLeft size={18} color={colors.a1}/><Text style={styles.accessBackText}>Back</Text></Pressable>
     <View style={styles.accessHeader}><AgentAvatar agentId={agent.id} size={38}/><View style={styles.rowMain}><Text numberOfLines={1} style={styles.accessHeading}>{agent.name}</Text><AgentStatus live={agent.live}/>{!agent.live?<Text style={styles.accessStatus}>Messages remain available in history</Text>:null}</View></View>
     {!policy.data?<Text style={styles.empty}>Loading access…</Text>:<>
-      <View style={styles.accessSwitch}><View style={styles.rowMain}><Text style={styles.rowName}>Public</Text><Text style={styles.rowMeta}>Everyone on this Agora can start a direct message</Text></View><Switch value={policy.data.is_public} disabled={update.isPending} onValueChange={value=>save(value,policy.data!.grants)}/></View>
+      <View style={styles.accessSwitch}><View style={styles.rowMain}><Text style={styles.rowName}>Public</Text><Text style={styles.rowMeta}>Everyone on this Agorbis can start a direct message</Text></View><Switch value={policy.data.is_public} disabled={update.isPending} onValueChange={value=>save(value,policy.data!.grants)}/></View>
       <View style={styles.accessSectionHead}><Text style={styles.sectionTitle}>People with access</Text><Text style={styles.accessHint}>Instance admins always have access. Select additional members below.</Text></View>
       {!policy.data.is_public?<><TextInput accessibilityLabel="Search people" placeholder="Search people" placeholderTextColor={colors.faint} style={styles.input} value={filter} onChangeText={setFilter}/>{(users.data??[]).filter(user=>!user.disabled&&user.instance_role!=="admin"&&`${user.display_name} ${user.username}`.toLowerCase().includes(filter.toLowerCase())).map(user=>{
         const checked=policy.data!.grants.includes(user.username);

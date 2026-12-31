@@ -295,7 +295,7 @@ describe("replies to a draft", () => {
   it("a dropped connection is one plain error", async () => {
     core.jarvisTurn.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     await voice.handleUtterance("catch me up");
-    expect(useJarvis.getState().error).toBe("Couldn't reach Agora — check the connection and try again.");
+    expect(useJarvis.getState().error).toBe("Couldn't reach Agorbis — check the connection and try again.");
     expect(useJarvis.getState().phase).toBe("error");
   });
 });

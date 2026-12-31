@@ -1,4 +1,4 @@
-//! Jarvis mode: the Agora assistant. A tool-using, streaming turn loop over
+//! Jarvis mode: the Agorbis assistant. A tool-using, streaming turn loop over
 //! the caller's own view of the workspace, powering `POST /api/jarvis/turn`.
 //!
 //! - **Brain** — a [`Brain`] runs one model round over a Responses-API-shaped
@@ -55,7 +55,7 @@ const MAX_DIGEST_ITEMS: usize = 8;
 pub const MAX_TURN_CHARS: usize = 4_000;
 
 /// System prompt. Kept as data so the tests can pin its safety clauses.
-pub const INSTRUCTIONS: &str = "You are Agora, the voice-first assistant built into the Agora chat \
+pub const INSTRUCTIONS: &str = "You are Agorbis, the voice-first assistant built into the Agorbis chat \
 workspace, where people and AI agents share channels and threads. You act for the signed-in user \
 and see only what they can see, through tools.\n\
 \n\
@@ -73,7 +73,7 @@ Sending: you cannot send messages. To send anything, call draft_message; the use
 card and presses Send, or approves it out loud, which is checked separately from you. If the user asks \
 to send or post something but hasn't said what it should say, or where it should go, ask for the \
 missing part first (e.g. \"What should the message to #release say?\") and draft only once you have \
-both. Use their words for the text; don't embellish. Once you draft, Agora itself reads the draft \
+both. Use their words for the text; don't embellish. Once you draft, Agorbis itself reads the draft \
 back and asks whether to send it, and your turn ends; never claim it was sent. To change a draft, \
 call draft_message again with the new text; it replaces the earlier draft for the same place. If the \
 user wants to send a draft that was not just read back, draft it again so they can approve it. \
@@ -81,9 +81,9 @@ To address an agent or person, pass their id in mentions; do not invent @handles
 \n\
 Scheduling: you can schedule a message for later or on repeat with draft_schedule, and pause, resume, \
 cancel, or retime one of the user's own schedules with draft_schedule_change; list_schedules shows \
-their schedules (only their own). Like messages, nothing changes until the user confirms; Agora reads \
+their schedules (only their own). Like messages, nothing changes until the user confirms; Agorbis reads \
 the draft back and asks, and your turn ends. Give times in the user's local time as YYYY-MM-DDTHH:MM \
-(see the local time in the UI context); Agora converts them. A cron rule in local time can only be a \
+(see the local time in the UI context); Agorbis converts them. A cron rule in local time can only be a \
 fixed time on chosen weekdays (\"0 9 * * 1-5\"); for anything else, ask the user for it in UTC and pass \
 utc:true, or use an interval. A \
 recurring schedule needs at least 5 minutes between runs. Before saying a schedule doesn't exist, \
@@ -164,7 +164,7 @@ pub fn ev_draft_sent(draft_id: &str, message: &Value, already_sent: bool) -> Val
 /// How the speech-to-text vocabulary hint starts. A recognizer given only
 /// silence sometimes "transcribes" its prompt; a transcript that is the
 /// hint coming back is treated as no speech.
-pub const VOCABULARY_PREFIX: &str = "Agora workspace names: ";
+pub const VOCABULARY_PREFIX: &str = "Agorbis workspace names: ";
 
 /// The transcript is the vocabulary hint (or just its names) echoed back,
 /// not speech: it starts with the hint's prefix, or it is the hint's own
@@ -2275,7 +2275,7 @@ impl ToolCtx<'_> {
         }
         Ok(json!({"draft_id": draft.id, "status": "awaiting_user_confirmation", "destination": destination,
             "text": draft.final_text(None), "expires_in_seconds": DRAFT_TTL.as_secs(),
-            "note": "Not sent. Agora reads it back and asks the user whether to send it; the user presses Send or approves it, which is checked separately."}))
+            "note": "Not sent. Agorbis reads it back and asks the user whether to send it; the user presses Send or approves it, which is checked separately."}))
     }
 
     /// Navigation goes through the same gates as reading: the channel (or
@@ -2587,7 +2587,7 @@ pub fn run_turn(
             attach(&mut items);
             items.push(json!({"type": "function_call_output", "call_id": call.call_id, "output": out_s}));
         }
-        // A new draft ends the turn with Agora's own read-back and question:
+        // A new draft ends the turn with Agorbis's own read-back and question:
         // the model gets no further say, so nothing else can be asked in
         // the reply a "yes" will answer.
         let offered = ctx.offered_drafts();
@@ -2898,7 +2898,7 @@ mod tests {
         assert_eq!(body["parallel_tool_calls"], false);
         assert_eq!(body["tools"][0]["type"], "function");
         assert_eq!(body["tools"][0]["parameters"]["required"][0], "channel");
-        assert!(body["input"][1].get("_replay").is_none(), "Agora-private keys never leave");
+        assert!(body["input"][1].get("_replay").is_none(), "Agorbis-private keys never leave");
     }
 
     #[test]

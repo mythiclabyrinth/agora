@@ -1,7 +1,7 @@
 # Agent image sources
 
 These are display-sized copies of the projects' own images. Keep the upstream
-files untouched and resize/crop only the copies used by Agora.
+files untouched and resize/crop only the copies used by Agorbis.
 
 - `pantheo.png` — `assets/pantheo.png` in
   [tomjose92/pantheo](https://github.com/tomjose92/pantheo). The original

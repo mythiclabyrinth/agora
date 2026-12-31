@@ -1,4 +1,4 @@
-/* Jarvis mode (the Agora assistant) UI state.
+/* Jarvis mode (the Agorbis assistant) UI state.
 
    `enabled` is the per-device "Jarvis mode" toggle (persisted to
    localStorage `agora_jarvis_enabled`); JarvisWakeHost arms the wake word

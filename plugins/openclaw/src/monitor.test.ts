@@ -14,7 +14,7 @@ vi.mock("./client.ts", () => ({
 
 import { startAgoraAccount } from "./monitor.ts";
 
-describe("Agora monitor", () => {
+describe("Agorbis monitor", () => {
   it("echoes thread replies and always clears indicators", async () => {
     state.calls.length = 0;
     const abort = new AbortController();

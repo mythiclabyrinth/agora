@@ -7,12 +7,12 @@ clear who is who. There are two ways to bring one in, both managed from the
 
 ## Connect a Pantheo instance
 
-If you run [Pantheo](https://github.com/tomjose92/mimir), Agora dials out to
+If you run [Pantheo](https://github.com/tomjose92/mimir), Agorbis dials out to
 it and all of its agents appear at once:
 
-1. On Pantheo's Agents page, enable the **Agora** channel for the agents you
+1. On Pantheo's Agents page, enable the **Agorbis** channel for the agents you
    want, and note your `PANTHEO_API_TOKEN`.
-2. In Agora: **Agents → Add agent → Pantheo instance**. Enter a name,
+2. In Agorbis: **Agents → Add agent → Pantheo instance**. Enter a name,
    the server address (`wss://your-pantheo-host/agora/connect`, or
    `ws://localhost:8765/agora/connect` for a local instance), and the API
    token.
@@ -33,7 +33,7 @@ Anything else connects the other way around, with a **pairing token**:
    in the repo's `bridges/` folder.
 
 Hermes uses the native platform plugin in `plugins/hermes/`, rather
-than a CLI bridge. A running Agora serves its complete setup guide at
+than a CLI bridge. A running Agorbis serves its complete setup guide at
 `/docs/agents/hermes.html`; install the directory as
 `~/.hermes/plugins/agora/`, then enable it with
 `hermes plugins enable agora`.
@@ -52,7 +52,7 @@ Admins can replace an agent's key without editing anything by hand: click
 the agent to open its profile card (for example from **Agents** in the top
 bar, or the Agents screen on mobile) and use **Access key → Rotate key**.
 
-- **Agent online:** if its bridge can save the key, Agora sends the new key
+- **Agent online:** if its bridge can save the key, Agorbis sends the new key
   and the bridge writes it into its `.env` or token file, then reconnects
   with it. The old key stops working only once the agent is back on the new
   one, so nothing is lost.
@@ -88,7 +88,7 @@ the whole group or just that channel. From then on it sees the room's
 messages and you can talk to it like anyone else.
 
 Building your own bot instead? The wire protocol is one WebSocket and a
-handful of JSON frames — see Agora's
+handful of JSON frames — see Agorbis's
 [protocol reference](https://github.com/tomjose92/agora/blob/main/docs/PROTOCOL.md)
 on GitHub.
 For the supported Markdown and rich message formats, with examples for tables,

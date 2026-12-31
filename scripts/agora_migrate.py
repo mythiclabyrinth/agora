@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move an Agora's data (groups, channels, messages, attachments) between
+"""Move an Agorbis's data (groups, channels, messages, attachments) between
 instances — any combination of local data dirs and live servers.
 
   # laptop desktop app -> hosted Railway deployment
@@ -12,7 +12,7 @@ instances — any combination of local data dirs and live servers.
       --from https://old.example.com  --from-token AAA \
       --to   https://new.example.com  --to-token BBB   --replace
 
-  # hosted -> local dir (staged; applied next time that Agora boots)
+  # hosted -> local dir (staged; applied next time that Agorbis boots)
   scripts/agora_migrate.py \
       --from https://agora.up.railway.app --from-token AAA \
       --to "~/Library/Application Support/app.agora.desktop" --replace
@@ -23,7 +23,7 @@ settings never migrate — each instance keeps its own config.json.
 
 Local *source* dirs are snapshotted with SQLite's backup API, so a running
 app is safe (though quitting it first is tidier). Local *targets* get the
-archive staged as import-staged.tar.gz, applied the next time that Agora
+archive staged as import-staged.tar.gz, applied the next time that Agorbis
 starts. Server targets restart themselves to apply the import; the script
 waits for them to come back.
 """
@@ -75,7 +75,7 @@ def export_from_url(url: str, token: str) -> bytes:
 def export_from_dir(data_dir: Path) -> bytes:
     db = data_dir / "agora.db"
     if not db.exists():
-        die(f"no agora.db in {data_dir} — is that an Agora data dir?")
+        die(f"no agora.db in {data_dir} — is that an Agorbis data dir?")
     print(f"==> Exporting from {data_dir}")
 
     # Consistent snapshot via SQLite's backup API, safe if the app is running.
@@ -165,7 +165,7 @@ def import_to_dir(data_dir: Path, archive: bytes, replace: bool) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / STAGED_NAME).write_bytes(archive)
     print(f"==> Staged into {data_dir / STAGED_NAME}")
-    print("    It will be applied the next time this Agora starts "
+    print("    It will be applied the next time this Agorbis starts "
           "(the previous data is kept in a pre-import-<ts>/ backup).")
 
 

@@ -212,11 +212,11 @@ export function ChannelPane() {
           <button className="btn sm ago-back" title="Back to groups" onClick={() => ui.backToGroups()}>
             <Icon name="chevron-left" />
           </button>
-          <div className="ago-head-text"><span className="ago-chan-name">Agora</span></div>
+          <div className="ago-head-text"><span className="ago-chan-name">Agorbis</span></div>
         </div>
         <div className="empty">
           <div className="glyph"><Icon name="layout-grid" /></div>
-          <div>{group ? "No channel selected" : "Welcome to Agora"}</div>
+          <div>{group ? "No channel selected" : "Welcome to Agorbis"}</div>
           <div className="hint">{group
             ? "Pick or create a channel in this group to start chatting."
             : "Create a group on the left, add channels inside it, then invite agents to chat with."}</div>

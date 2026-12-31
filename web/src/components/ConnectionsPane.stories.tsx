@@ -10,7 +10,7 @@ const meta = {
   parameters: {
     apiRoutes: {
       "GET /api/connections": {
-        instance: { id: "story-instance", name: "Storybook Agora" },
+        instance: { id: "story-instance", name: "Storybook Agorbis" },
         connections: [],
       },
       "GET /api/pairing": {
@@ -101,7 +101,7 @@ export const UnifiedAgentManagement: Story = {
     expect(canvas.queryByLabelText("Masked access key")).not.toBeInTheDocument();
     expect(canvas.getByRole("button", { name: "Copy key" })).toBeVisible();
     expect(canvas.queryByRole("tab", { name: "Connections" })).not.toBeInTheDocument();
-    expect(canvas.queryByText("This Agora")).not.toBeInTheDocument();
+    expect(canvas.queryByText("This Agorbis")).not.toBeInTheDocument();
     expect(canvas.getByRole("button", { name: /Codex.*View profile/ })).toBeVisible();
     expect(canvas.getByRole("button", { name: "Manage access" })).toBeVisible();
     const search = canvas.getByRole("searchbox", { name: "Search agents" });
@@ -116,7 +116,7 @@ export const BridgeAccessPolicy: Story = {
   play: async ({ canvasElement }) => {
     const canvas=within(canvasElement);
     await userEvent.click(await canvas.findByRole("button",{name:"Manage access"}));
-    await expect(canvas.findByText("Everyone on this Agora can start a direct message")).resolves.toBeVisible();
+    await expect(canvas.findByText("Everyone on this Agorbis can start a direct message")).resolves.toBeVisible();
     await expect(canvas.findByRole("switch", { name: "Public agent direct messages" })).resolves.toHaveAttribute("aria-checked", "false");
   },
 };

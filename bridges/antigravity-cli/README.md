@@ -1,17 +1,17 @@
 # Google Antigravity CLI bridge
 
-Agora also bundles a responsive Antigravity CLI setup and configuration guide
-at `/docs/coding-agents/antigravity.html` in every running Agora. Open
+Agorbis also bundles a responsive Antigravity CLI setup and configuration guide
+at `/docs/coding-agents/antigravity.html` in every running Agorbis. Open
 **Agents → Add agent → Coding agents → Antigravity CLI → Setup guide** in
-a running Agora for the rendered version matching that installation.
+a running Agorbis for the rendered version matching that installation.
 
-Continue local Antigravity CLI (`agy`) conversations from Agora, switch models
+Continue local Antigravity CLI (`agy`) conversations from Agorbis, switch models
 and reasoning effort per channel, and run Antigravity against repositories on
 the machine where this bridge is running.
 
 ## Running on Windows
 
-The bridge requires a working `agy` CLI. On Windows, `/stop` forcibly terminates `agy`, so it may not save the interrupted turn. Native Windows authentication and live runs with this vendor CLI are unverified. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+The bridge requires a working `agy` CLI. On Windows, `/stop` forcibly terminates `agy`, so it may not save the interrupted turn. Native Windows authentication and live runs with this vendor CLI are unverified. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agorbis instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
@@ -36,7 +36,7 @@ headless and reports "Antigravity CLI is not signed in" until you have.
 
 ## Setup
 
-1. In Agora, open **Agents → Add agent** and create an agent pairing token.
+1. In Agorbis, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`,
    `AGORA_PAIRING_TOKEN`, and at least one `ANTIGRAVITY_ALLOWED_ROOTS`
    directory.
@@ -46,7 +46,7 @@ headless and reports "Antigravity CLI is not signed in" until you have.
    python3 bridges/antigravity-cli/bridge.py
    ```
 
-4. Add **Antigravity** to an Agora channel and start a conversation:
+4. Add **Antigravity** to an Agorbis channel and start a conversation:
 
    ```text
    /new /Users/you/code/project
@@ -55,21 +55,21 @@ headless and reports "Antigravity CLI is not signed in" until you have.
    Investigate and fix the failing authentication test
    ```
 
-The bridge dials out to Agora, so no inbound port needs to be opened on the
+The bridge dials out to Agorbis, so no inbound port needs to be opened on the
 computer. Keep the computer awake and the bridge running for remote access.
 
 ## Key rotation
 
-An admin can replace this bridge's pairing key from the agent's profile card in Agora (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agora it can rotate automatically. Agora then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
+An admin can replace this bridge's pairing key from the agent's profile card in Agorbis (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agorbis it can rotate automatically. Agorbis then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
 
-A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agora shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
+A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agorbis shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
 | `/sessions [n]` | List recent Antigravity CLI conversations on this machine |
-| `/use <n \| conversation-id>` | Bind the Agora channel/thread to a conversation |
+| `/use <n \| conversation-id>` | Bind the Agorbis channel/thread to a conversation |
 | `/new <dir>` | Start a fresh conversation under an allowed root |
 | `/worktree <repo> [branch]` | Create and bind an isolated Git worktree |
 | `/worktree show` / `/worktree remove [shared\|force]` | Inspect or remove the thread's worktree. `shared` safely moves other conversations back to the base repo and refuses dirty or unmerged work; `force` discards uncommitted changes and can delete an unmerged branch. |
@@ -117,7 +117,7 @@ reaches Antigravity as plain text; it never runs an agy command. Plan mode is
 the exception: agy implements it as a slash command, so the bridge keeps
 expansion on there and makes sure the prompt never starts with `/`.
 
-agy's `stream-json` events drive Agora typing, progress lines (`$ cargo test`,
+agy's `stream-json` events drive Agorbis typing, progress lines (`$ cargo test`,
 `write_file src/lib.rs`), the final reply, and conversation-id tracking. The
 reply is the text of the turn's last response step, so the narration agy
 writes between tool calls does not appear in the channel.
@@ -142,7 +142,7 @@ with no binding yet, run `/new <dir>` first.
 agy cannot fork a conversation. The first ordinary reply in an unbound thread
 starts a fresh conversation in the channel's folder, with the same model,
 effort, mode, TL;DR setting and worktree, and seeds it with up to 30 recent
-main-chat messages from Agora (blank with `AGORA_HISTORY=0`, or with a notice
+main-chat messages from Agorbis (blank with `AGORA_HISTORY=0`, or with a notice
 if fetching them fails). A busy main
 conversation finishes first. Each arriving message waits up to 90 seconds, capped at 180 seconds from the first
 message in that thread. Both conversations share project files; use
@@ -153,12 +153,12 @@ Antigravity can also ask the bridge for earlier channel or thread messages
 when a request needs them. `AGORA_HISTORY=0` (or `--no-history`) turns off
 both the on-demand reads and the thread seed.
 
-Ask Antigravity to post something later, or on a repeat, and it sets up an Agora
+Ask Antigravity to post something later, or on a repeat, and it sets up an Agorbis
 schedule for you:
 
 > @antigravity every weekday at 07:00 UTC, post "@antigravity morning check" here
 
-Agora fires the schedule as **you** (the person who asked), once, every N
+Agorbis fires the schedule as **you** (the person who asked), once, every N
 minutes/hours, or on a 5-field UTC cron rule. Antigravity answers that turn with a
 request the bridge intercepts (it is never posted) and sends as a
 `schedule_request`, authorised by the server-issued `turn_id` on the message it
@@ -168,8 +168,8 @@ no `turn_id`, so agents cannot schedule for each other, and a scheduled post's
 own run may only re-arm or cancel that one schedule. `--no-schedules` (or
 `AGORA_SCHEDULES=0`) removes the capability.
 
-The bridge reports Antigravity quota to Agora: it runs `agy --print=/usage`
-(no model tokens) when Agora asks and at most every two minutes after a
+The bridge reports Antigravity quota to Agorbis: it runs `agy --print=/usage`
+(no model tokens) when Agorbis asks and at most every two minutes after a
 completed turn. Each model group's weekly and 5-hour buckets appear as usage
 windows.
 
@@ -180,7 +180,7 @@ images with its file-reading tool.
 **Outbound images** are automatic. Antigravity is told it can end a reply with
 `<<<AGORA_ATTACH>>> /absolute/path` (one line per image); the bridge strips
 those lines, validates up to five PNG/JPEG/GIF/WebP/HEIC/HEIF/AVIF files, and
-posts them as native Agora attachments. `AGORA_MAX_FILE_MB` controls the local
+posts them as native Agorbis attachments. `AGORA_MAX_FILE_MB` controls the local
 preflight limit and should match the server's `max_file_mb` (default 10).
 
 See [SECURITY.md](SECURITY.md) before exposing the agent to other users.

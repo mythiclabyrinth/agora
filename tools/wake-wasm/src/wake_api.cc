@@ -1,4 +1,4 @@
-// Agora wake word runtime: the TFLite Micro audio frontend plus TFLite Micro
+// Agorbis wake word runtime: the TFLite Micro audio frontend plus TFLite Micro
 // itself, compiled to one WebAssembly module. It is the same C/C++ the ESP32
 // desk runs (Esp32Agent/Wake.cpp), so a microWakeWord streaming model sees
 // bit-identical features and the same interpreter here as on the board.

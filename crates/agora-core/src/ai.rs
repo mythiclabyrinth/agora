@@ -1,4 +1,4 @@
-//! AI answers over search ("ask Agora"): retrieve candidate messages with the
+//! AI answers over search ("ask Agorbis"): retrieve candidate messages with the
 //! FTS index, then synthesize a short, cited answer. Powers `POST /api/search/ask`.
 //!
 //! Providers (instance settings):

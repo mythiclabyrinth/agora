@@ -1,12 +1,12 @@
 # Sign in
 
-Let people join a hosted Agora with personal accounts instead of sharing the
+Let people join a hosted Agorbis with personal accounts instead of sharing the
 operator admin key. Configure Google for browser, desktop, and mobile sign-in,
 or Apple for the iPhone app.
 
 ## Before you begin
 
-Agora admission is separate from provider authentication. Existing users and
+Agorbis admission is separate from provider authentication. Existing users and
 invited emails can sign in; allowlists decide whether new, uninvited accounts
 may join. Exact emails admit individuals, `*@example.com` admits a domain, and
 a bare `*` enables open signup as a member.
@@ -19,7 +19,7 @@ in either list can therefore admit both providers when both are configured.
 ## Google
 
 A personal Gmail account is enough to configure the Google Cloud project;
-Google Workspace is optional. Agora uses one server-side OAuth client for web,
+Google Workspace is optional. Agorbis uses one server-side OAuth client for web,
 desktop, and mobile, so you do not need separate platform OAuth clients.
 
 ### Configure Google Cloud
@@ -30,9 +30,9 @@ desktop, and mobile, so you do not need separate platform OAuth clients.
    contact people should see during sign-in.
 3. Configure the audience and test users.
 4. Create an OAuth client of type **Web application**.
-5. Add Agora's exact callback as an authorized redirect URI.
+5. Add Agorbis's exact callback as an authorized redirect URI.
 
-Agora requests only the basic OpenID Connect identity scopes: `openid`,
+Agorbis requests only the basic OpenID Connect identity scopes: `openid`,
 `email`, and `profile`.
 
 #### Audience and test users
@@ -46,14 +46,14 @@ sign in as a test user. Google limits Testing projects to 100 test users. Move
 the app to **In production** when it should serve accounts outside that list;
 Google may require verification depending on the branding and scopes.
 
-> Google's audience controls who may complete OAuth. Agora's account,
+> Google's audience controls who may complete OAuth. Agorbis's account,
 > invitation, and allowlist rules separately control who may join. Passing one
 > gate does not bypass the other.
 
 #### Authorized redirect URI
 
 Register this URI on the Web application client, replacing the example host
-with the public origin of your Agora deployment:
+with the public origin of your Agorbis deployment:
 
 ```text
 https://agora.example.com/api/auth/google/callback
@@ -64,7 +64,7 @@ trailing slash. Do not add a trailing slash. Keep the generated client secret
 in the hosted server's secret settings; never commit or expose it in a browser
 build.
 
-### Configure Agora for Google
+### Configure Agorbis for Google
 
 Set all four variables on the hosted service:
 
@@ -94,11 +94,11 @@ new, uninvited accounts:
 
 ### Verify Google sign-in
 
-1. Restart or redeploy Agora.
+1. Restart or redeploy Agorbis.
 2. Open `https://agora.example.com/api/auth/config` and confirm it contains
    `"google":{"enabled":true}`.
 3. In a private browser window, confirm **Continue with Google** appears.
-4. Sign in with an account permitted by both Google and Agora.
+4. Sign in with an account permitted by both Google and Agorbis.
 
 ### Google troubleshooting
 
@@ -106,26 +106,26 @@ new, uninvited accounts:
 
 Compare Google's complete error URI with the authorized redirect URI. The
 most common hosted cause is an unset `AGORA_PUBLIC_URL` plus a proxy that omits
-`X-Forwarded-Proto`; Agora then derives an `http://` callback. Set the public
+`X-Forwarded-Proto`; Agorbis then derives an `http://` callback. Set the public
 HTTPS origin explicitly and redeploy.
 
 #### Google blocks access or says the app is in Testing
 
 Add the exact account under the OAuth app's test users. For broader access,
 move the app to In production and complete any requested verification. An
-Agora allowlist value of `*` does not bypass Google's test-user restriction.
+Agorbis allowlist value of `*` does not bypass Google's test-user restriction.
 
 #### Google account is not a member (`no_access`)
 
-Google authenticated the account, but Agora found no existing user,
+Google authenticated the account, but Agorbis found no existing user,
 invitation, or matching allowlist entry. Invite the email or update
-`AGORA_GOOGLE_ALLOWED_EMAILS`, then restart. A `disabled` error means an Agora
+`AGORA_GOOGLE_ALLOWED_EMAILS`, then restart. A `disabled` error means an Agorbis
 administrator disabled an existing account.
 
 #### Google keeps selecting the wrong account
 
 On the web, sign out of the unwanted Google account or open
-`/api/auth/google/start?select_account=1` on the Agora host. The iPhone app
+`/api/auth/google/start?select_account=1` on the Agorbis host. The iPhone app
 requests the chooser automatically when retrying a rejected account.
 
 #### Too many Google sign-in attempts (`429`)
@@ -135,9 +135,9 @@ Wait for the short authentication rate-limit window before trying again.
 <!-- tab:apple:Apple -->
 ## Apple
 
-Sign in with Apple uses the iPhone's native system sheet. Agora verifies the
+Sign in with Apple uses the iPhone's native system sheet. Agorbis verifies the
 Apple identity token and creates the same kind of member account as Google.
-There are no Apple client credentials to store on the Agora server.
+There are no Apple client credentials to store on the Agorbis server.
 
 ### Before configuring Apple
 
@@ -145,10 +145,10 @@ The button appears only in an iOS build carrying the Sign in with Apple
 entitlement, which requires a paid Apple Developer team. Free personal-team
 development builds strip the entitlement and hide the button.
 
-The stock Agora app expects bundle ID `app.agora.mobile`. If you ship a custom
+The stock Agorbis app expects bundle ID `app.agora.mobile`. If you ship a custom
 build, configure its bundle ID explicitly.
 
-### Configure Agora for Apple
+### Configure Agorbis for Apple
 
 Set the allowlist on the hosted service:
 
@@ -174,7 +174,7 @@ provides. It is stable for that Apple ID and app.
 
 ### Verify Apple sign-in
 
-1. Restart or redeploy Agora.
+1. Restart or redeploy Agorbis.
 2. Open `https://agora.example.com/api/auth/config` and confirm it contains
    `"apple":{"enabled":true}`.
 3. Open the connect screen in an entitled iPhone build and confirm the native
@@ -191,7 +191,7 @@ a custom build also needs its matching `AGORA_APPLE_BUNDLE_ID`.
 
 #### Apple account is not a member (`no_access`)
 
-Agora did not find an existing user, invitation, or matching allowlist entry.
+Agorbis did not find an existing user, invitation, or matching allowlist entry.
 If Hide My Email was used, add the Apple relay address rather than the user's
 personal address, then restart.
 

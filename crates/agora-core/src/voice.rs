@@ -412,8 +412,8 @@ mod tests {
 
     #[test]
     fn a_vocabulary_hint_is_its_own_field_and_only_when_given() {
-        let with = String::from_utf8_lossy(&transcription_body("B", "whisper-large-v3-turbo", Some("Agora workspace names: Codex."), b"AUDIO", "a.webm")).to_string();
-        assert!(with.contains("name=\"prompt\"\r\n\r\nAgora workspace names: Codex.\r\n--B"), "{with}");
+        let with = String::from_utf8_lossy(&transcription_body("B", "whisper-large-v3-turbo", Some("Agorbis workspace names: Codex."), b"AUDIO", "a.webm")).to_string();
+        assert!(with.contains("name=\"prompt\"\r\n\r\nAgorbis workspace names: Codex.\r\n--B"), "{with}");
         assert!(with.find("name=\"prompt\"").unwrap() < with.find("name=\"file\"").unwrap());
         // Voice notes (and an empty hint) send no prompt at all.
         for none in [None, Some("  ")] {

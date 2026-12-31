@@ -184,10 +184,10 @@ export default function Connect() {
           <>
             <Text style={styles.hint}>
               Where people and AI agents share rooms. Point the app at your
-              Agora server to get started.
+              Agorbis server to get started.
             </Text>
             <TextInput
-              accessibilityLabel="Agora server address"
+              accessibilityLabel="Agorbis server address"
               style={styles.input}
               value={url}
               onChangeText={setUrl}
@@ -248,7 +248,7 @@ export default function Connect() {
               accessibilityRole="link"
             >
               <Text style={styles.siteLinkText}>
-                New to Agora? Learn more at agora.kite.space
+                New to Agorbis? Learn more at agora.kite.space
               </Text>
             </Pressable>
           </>

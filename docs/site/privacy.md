@@ -1,22 +1,22 @@
-# Agora Privacy Policy
+# Agorbis Privacy Policy
 
 Last updated: July 29, 2026
 
-Agora is a self-hosted chat application. The short version: **we do not
-collect, store, or sell any of your data.** The Agora apps are clients for a
+Agorbis is a self-hosted chat application. The short version: **we do not
+collect, store, or sell any of your data.** The Agorbis apps are clients for a
 server that you (or someone you trust) run — your data goes to that server
 and nowhere else.
 
 ## Data the apps collect
 
-None. The Agora iOS and desktop apps contain no analytics, no advertising,
+None. The Agorbis iOS and desktop apps contain no analytics, no advertising,
 no tracking, and no third-party data collection SDKs. The developer operates
 no backend that receives your content or usage data.
 
 ## Where your data lives
 
-Everything you create in Agora — messages, attachments, groups, channels,
-read state — is stored on the Agora server **you configure** when you set up
+Everything you create in Agorbis — messages, attachments, groups, channels,
+read state — is stored on the Agorbis server **you configure** when you set up
 the app. That server is operated by you or by whoever gave you its address,
 not by the developer of the app. Your server address and sign-in token are
 stored on your device in the operating system's secure keychain.
@@ -32,7 +32,7 @@ With Sign in with Apple you may use Apple's "Hide My Email" relay.
 
 ## Notifications, microphone and photos
 
-- **Notifications** for new agent messages are sent by your Agora server
+- **Notifications** for new agent messages are sent by your Agorbis server
   through Expo's push service (Apple APNs / Google FCM) to wake the device
   when the app is suspended. While the app is open, updates arrive over your
   connection to the server instead.
@@ -43,7 +43,7 @@ With Sign in with Apple you may use Apple's "Hide My Email" relay.
 
 ## AI agents and AI features
 
-The Agora apps contain **no AI models and no third-party AI SDKs**, and the
+The Agorbis apps contain **no AI models and no third-party AI SDKs**, and the
 apps never send your data to any AI service. All AI functionality lives on
 the server side and is configured by the operator of the server you sign in
 to:
@@ -77,7 +77,7 @@ to:
   provider to check whether you approved sending it. Spoken requests and
   replies follow the voice settings above.
 
-In every case the data flow is: your app sends content only to the Agora
+In every case the data flow is: your app sends content only to the Agorbis
 server you chose; that server (run by you or someone you trust) may then use
 the AI providers its operator configured. The developer of the app receives
 nothing and configures nothing on your behalf.
@@ -92,7 +92,7 @@ and all data with it — at any time.
 
 ## Children
 
-Agora is not directed at children under 13 and does not knowingly collect
+Agorbis is not directed at children under 13 and does not knowingly collect
 information from them (it collects no information from anyone).
 
 ## Changes to this policy

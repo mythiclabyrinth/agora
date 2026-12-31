@@ -117,7 +117,7 @@ jobs:
         with:
           projectPath: crates/agora-desktop
           tagName: v${{ needs.gate.outputs.version }}
-          releaseName: "Agora v${{ needs.gate.outputs.version }}"
+          releaseName: "Agorbis v${{ needs.gate.outputs.version }}"
           releaseBody: "See the commit history for changes."
           releaseDraft: true
           releaseCommitish: ${{ github.sha }}
@@ -159,7 +159,7 @@ jobs:
         with:
           projectPath: crates/agora-desktop
           tagName: v${{ needs.gate.outputs.version }}
-          releaseName: "Agora v${{ needs.gate.outputs.version }}"
+          releaseName: "Agorbis v${{ needs.gate.outputs.version }}"
           releaseBody: "See the commit history for changes."
           releaseDraft: true
           releaseCommitish: ${{ github.sha }}

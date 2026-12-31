@@ -1,6 +1,6 @@
 /**
- * Agora's dial-in agent protocol, as documented in docs/PROTOCOL.md of the
- * Agora repository. Only the subset this channel needs is modelled here.
+ * Agorbis's dial-in agent protocol, as documented in docs/PROTOCOL.md of the
+ * Agorbis repository. Only the subset this channel needs is modelled here.
  */
 
 /** Agent identity announced in the `hello` frame after connecting. */
@@ -104,7 +104,7 @@ export type AgoraOutboundFrame =
   | AgoraTypingFrame
   | AgoraReactionFrame;
 
-/** A frame Agora sends us. Unknown frame types are ignored by the client. */
+/** A frame Agorbis sends us. Unknown frame types are ignored by the client. */
 export type AgoraServerFrame = AgoraInboundFrame | AgoraErrorFrame | { type: string };
 
 export function isInboundFrame(frame: AgoraServerFrame): frame is AgoraInboundFrame {
@@ -116,7 +116,7 @@ export function isErrorFrame(frame: AgoraServerFrame): frame is AgoraErrorFrame 
 }
 
 /**
- * Agora keys threads by integer id. Anything unparseable is treated as the
+ * Agorbis keys threads by integer id. Anything unparseable is treated as the
  * channel root rather than guessed at, so a reply can never land in the wrong
  * thread.
  */
@@ -129,7 +129,7 @@ export function normalizeThreadId(value: unknown): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-/** Agora message ids are integers; reactions are dropped for anything else. */
+/** Agorbis message ids are integers; reactions are dropped for anything else. */
 export function normalizeMessageId(value: unknown): number | null {
   return normalizeThreadId(value);
 }

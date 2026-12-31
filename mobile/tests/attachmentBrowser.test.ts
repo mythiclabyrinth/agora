@@ -61,7 +61,7 @@ test("renders previews, thread context, delete authority, and opens the exact at
     for (let attempt = 0; attempt < 5; attempt += 1) await new Promise((resolve) => setImmediate(resolve));
   });
   expect(api.deletes).toEqual(["/api/channels/general/attachments/shot"]);
-  expect(alert).toHaveBeenCalledWith("Delete attachment?", expect.stringContaining("removed from Agora"), expect.any(Array));
+  expect(alert).toHaveBeenCalledWith("Delete attachment?", expect.stringContaining("removed from Agorbis"), expect.any(Array));
   alert.mockRestore();
   act(() => tree.unmount()); qc.clear();
 });

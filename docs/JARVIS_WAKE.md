@@ -51,7 +51,7 @@ Input is optional: the panel listens, answers aloud, and keeps listening.
 - **Speed, background, Stop**: replies play at the Features → Jarvis
   speaking speed (1×–2×; a change applies from the next sentence). Each
   sentence's clip is decoded, its silence trimmed (TTS pads both ends, which
-  made sentences sound stitched together), and sped up with Agora's own
+  made sentences sound stitched together), and sped up with Agorbis's own
   pitch-preserving time-stretch (`stretch.ts`, WSOLA) before playing through
   Web Audio, so it sounds the same in Chromium and the desktop's WebKit,
   whose built-in rate change is phasey at 1.5×+. Groq Orpheus ignores a
@@ -418,10 +418,10 @@ TFLM C code) is the later phase.
 
 | File | SHA-256 | Origin |
 | --- | --- | --- |
-| `hey_agora.tflite` (60 920 B) | `14a1ffc0…388e6bc` | Trained by Tom Jose with [microWakeWord-Trainer-AppleSilicon](https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon) (microWakeWord v2, int8, stride 3); calibration generated 2026-09-26, committed to Esp32Agent 2026-09-30 (`1a92238`, "a smaller Hey Agora model"). Trainer calibration: recall 0.952 at 0.207 FA/h (target 0.25) on 50 000 validation positives and 9.67 h ambient. Agora's own model. |
+| `hey_agora.tflite` (60 920 B) | `14a1ffc0…388e6bc` | Trained by Tom Jose with [microWakeWord-Trainer-AppleSilicon](https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon) (microWakeWord v2, int8, stride 3); calibration generated 2026-09-26, committed to Esp32Agent 2026-09-30 (`1a92238`, "a smaller Hey Agora model"). Trainer calibration: recall 0.952 at 0.207 FA/h (target 0.25) on 50 000 validation positives and 9.67 h ambient. Agorbis's own model. |
 | `hey_agora.json` | `f102fbb7…e6dc6` | Its manifest (cutoff 0.95, window 5, arena 30 000). |
 | `hey_jarvis.tflite` (52 272 B) | `21a7976a…4b78b77` | Pre-trained by Kevin Ahrendt, [esphome/micro-wake-word-models](https://github.com/esphome/micro-wake-word-models) `models/v2/`, commit `05b6592`, **Apache-2.0**. Jarvis mode's wake word for now. |
-| `hey_jarvis.json` | `b153867d…20185af` | Its manifest (cutoff 0.97, window 5, arena 22 860); Agora overrides the cutoff to 0.90. |
+| `hey_jarvis.json` | `b153867d…20185af` | Its manifest (cutoff 0.97, window 5, arena 22 860); Agorbis overrides the cutoff to 0.90. |
 
 **Code compiled into `runtime/wake.wasm`** (licence texts in
 `web/src/jarvis/wake/runtime/LICENSES/`):
@@ -466,7 +466,7 @@ was not run.
 - With two or more drafts offered at once, a bare "yes" approves neither
   (it can't say which); the card's Send still works.
 - No echo cancellation in the loop beyond the browser's own
-  `echoCancellation`: callers must `holdOff()` while Agora speaks, as the
+  `echoCancellation`: callers must `holdOff()` while Agorbis speaks, as the
   firmware does around its own sounds.
 - One model at a time from the panel; the engine and wasm support up to 4
   (with arbitration) for later per-agent phrases.

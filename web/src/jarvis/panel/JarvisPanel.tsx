@@ -1,4 +1,4 @@
-/* The Agora assistant panel (Jarvis mode): a voice conversation with a
+/* The Agorbis assistant panel (Jarvis mode): a voice conversation with a
    typed fallback. Floating bottom-center: a thinking orb mapped from the
    phase, the session transcript (the current answer streams in, with the
    sentence being spoken highlighted), the card stack, mic / speaker
@@ -77,7 +77,7 @@ function LogLine({ entry, spoken, streaming }: {
     : text;
   return (
     <div className={`jv-line is-${entry.role}${streaming ? " is-streaming" : ""}`}>
-      <span className="jv-who">{entry.role === "user" ? "You" : "Agora"}</span>
+      <span className="jv-who">{entry.role === "user" ? "You" : "Agorbis"}</span>
       <span className="jv-said">{body}</span>
     </div>
   );
@@ -187,7 +187,7 @@ function OpenPanel() {
     ? (admin ? "Voice input isn't set up — add a speech-to-text key in Settings → AI. Type instead."
       : "Voice input isn't set up on this server — type instead.")
     : liveActive ? "Live voice is using the microphone"
-    : s.micMuted ? "Mic off — type instead" : "Mic on — Agora listens for you (click to mute)";
+    : s.micMuted ? "Mic off — type instead" : "Mic on — Agorbis listens for you (click to mute)";
   const speakerTitle = !tts
     ? (admin ? "Spoken replies aren't set up — add a text-to-speech key in Settings → AI. Text only."
       : "Spoken replies aren't set up on this server — text only.")
@@ -208,10 +208,10 @@ function OpenPanel() {
   };
   const panel = (
     <div className={`jv-panel phase-${s.phase}${hasConversation ? " has-conversation" : ""}`}
-      ref={rootRef} role="dialog" aria-label="Agora assistant" data-testid="jarvis-panel">
+      ref={rootRef} role="dialog" aria-label="Agorbis assistant" data-testid="jarvis-panel">
       <header className="jv-header">
         <div className="jv-identity"><span className="jv-brand-mark"><Icon name="sparkles" /></span>
-          <span className="jv-brand">Agora<span className="jv-eyebrow">Your workspace assistant</span></span>
+          <span className="jv-brand">Agorbis<span className="jv-eyebrow">Your workspace assistant</span></span>
         </div>
         <div className="jv-head-actions">
           {(s.busy || s.phase === "speaking") && tts && !s.speakerOff && !s.speechStopped && (
@@ -314,7 +314,7 @@ function OpenPanel() {
         </div>
         <form className="jv-input" onSubmit={submit}>
           <input ref={inputRef} value={text} onChange={e => setText(e.target.value)} maxLength={4000}
-            placeholder={s.busy ? "Working…" : listening ? "Or type…" : "Ask Agora…"} aria-label="Ask Agora" />
+            placeholder={s.busy ? "Working…" : listening ? "Or type…" : "Ask Agorbis…"} aria-label="Ask Agorbis" />
           <button className="jv-submit" type="submit" aria-label="Ask" title="Send message" disabled={s.busy || !text.trim()}><Icon name="arrow-up" /></button>
         </form>
       </footer>

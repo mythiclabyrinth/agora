@@ -1,6 +1,6 @@
 # Cursor CLI bridge security
 
-This bridge allows Agora messages to cause an AI agent to read files, edit code,
+This bridge allows Agorbis messages to cause an AI agent to read files, edit code,
 and run commands on the bridge host. Treat membership in a channel containing
 Cursor as access to that host within Cursor's configured restrictions.
 
@@ -9,10 +9,10 @@ Cursor as access to that host within Cursor's configured restrictions.
 - Configure narrow `CURSOR_ALLOWED_ROOTS`. The bridge resolves paths before
   accepting `/new` or `/worktree`, including symlinks and `..`.
 - Do not enable `CURSOR_ALLOW_FORCE` or `CURSOR_DISABLE_SANDBOX` on a shared
-  Agora unless every channel member is trusted.
+  Agorbis unless every channel member is trusted.
 - Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file
   and use `wss://` remotely. If a key may have leaked, revoke it or use
-  **Rotate manually** on the agent's **Access key** card in Agora: an
+  **Rotate manually** on the agent's **Access key** card in Agorbis: an
   automatic rotation keeps the old key valid until it completes.
 - On rotation the bridge saves the new key into the token file or the loaded
   `.env` it came from (atomic replace, read back, restored on failure where
@@ -47,5 +47,5 @@ Cursor as access to that host within Cursor's configured restrictions.
   allowlisted peer that explicitly `@mentions` Cursor, and `/new` still
   enforces `CURSOR_ALLOWED_ROOTS`. Every unlisted command stays blocked.
 
-Cursor CLI print mode has no approval interaction that Agora can safely relay.
+Cursor CLI print mode has no approval interaction that Agorbis can safely relay.
 Blocked operations fail inside Cursor; `/stop` kills the local child process.

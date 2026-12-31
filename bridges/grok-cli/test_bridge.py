@@ -428,7 +428,7 @@ class StreamTests(BridgeCase):
         b = self.make()
         binding = {"cwd": str(self.tmp)}
         _, calls = run_turns(b, [event_lines(init(), result("ok"))], binding, text="/logout")
-        self.assertTrue(calls[0]["stdin"].startswith("Message from the Agora chat:\n"))
+        self.assertTrue(calls[0]["stdin"].startswith("Message from the Agorbis chat:\n"))
 
     def test_exit_zero_but_failed_result_is_an_error(self):
         b = self.make()
@@ -1232,7 +1232,7 @@ class ReviewFixTests(BridgeCase):
 
 class _RotationWS:
     """A fake agent socket: frames pushed in are read out; close ends it.
-    With ``ack``, it answers a ``saved`` result with Agora's rotate_token_ack."""
+    With ``ack``, it answers a ``saved`` result with Agorbis's rotate_token_ack."""
 
     def __init__(self, *frames, ack=False):
         self.inbox = asyncio.Queue()
@@ -1485,7 +1485,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         source = self._env_source()
         b = self._bridge(source)
         self.assertTrue(await b._handle_rotate_token(_RotationWS(), self._frame()))
-        # Reconnected on the old key (e.g. a crash): Agora resends.
+        # Reconnected on the old key (e.g. a crash): Agorbis resends.
         b._use_pairing_key("old-key")
         ws = _RotationWS()
         with patch.object(bridge, "atomic_write_private", side_effect=AssertionError("rewrote")):
@@ -1567,7 +1567,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
                 if b.handle_history_response.called:
                     break
                 await asyncio.sleep(0)
-            await old.close()  # Agora commits and closes the old-key socket.
+            await old.close()  # Agorbis commits and closes the old-key socket.
             runner.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await runner
@@ -1677,7 +1677,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         source = self._env_source()
         b = self._bridge(source)
         self._prepare_run(b)
-        old = _RotationWS(self._frame())  # an older Agora: never acks
+        old = _RotationWS(self._frame())  # an older Agorbis: never acks
         new = _RotationWS()
         sockets = [old, new]
         urls = []
@@ -1718,7 +1718,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(source, "write", side_effect=self._write_then_fail_undo(source)):
             await self._run_until(b, connect, lambda: len(new.sent) >= 1)
         # No result on the old socket; it was closed, and the reconnect
-        # picked the new key up from the .env (Agora commits on it).
+        # picked the new key up from the .env (Agorbis commits on it).
         self.assertEqual([r["type"] for r in old.sent], ["hello"])
         self.assertTrue(old.closed)
         self.assertEqual(urls[1], "ws://127.0.0.1:4470/agent/ws?token=new-key")
@@ -1729,7 +1729,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         b = self._bridge(source)
         self._prepare_run(b)
         # The re-read misses the new key (say the file was briefly
-        # unreadable): the bridge comes back on the old key, Agora resends,
+        # unreadable): the bridge comes back on the old key, Agorbis resends,
         # and the read-back finds the key already saved.
         b._reread_pairing_key = Mock(return_value=False)
         old = _RotationWS(self._frame())

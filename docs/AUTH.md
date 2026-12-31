@@ -2,7 +2,7 @@
 
 # Accounts & sign-in
 
-Agora is multi-user: real accounts (a `users` table) with instance roles
+Agorbis is multi-user: real accounts (a `users` table) with instance roles
 (admin/member), per-group roles, and email/invite-link admission. The
 `admin_key` in `config.json` is the *operator* credential — it resolves to an
 instance admin — not a personal account. On top of pasted-token access, a
@@ -36,10 +36,10 @@ personal account, use an External audience.
    Google limits Testing projects to 100 test users. Move the app to **In
    production** when it should serve users outside the test list; Google may
    require verification depending on the branding and scopes you configure.
-   Agora requests only the basic OpenID Connect identity scopes (`openid`,
+   Agorbis requests only the basic OpenID Connect identity scopes (`openid`,
    `email`, `profile`).
 3. Create an OAuth client of type **Web application** and add this authorized
-   redirect URI, substituting the public origin of your Agora deployment:
+   redirect URI, substituting the public origin of your Agorbis deployment:
 
    ```text
    https://<your-agora-host>/api/auth/google/callback
@@ -47,15 +47,15 @@ personal account, use an External audience.
 
    Google matches redirect URIs exactly, including the `http`/`https` scheme,
    hostname, port, path, case, and trailing slash. Do not add a trailing slash.
-   Agora's browser, desktop, and mobile clients all use this one server-side
+   Agorbis's browser, desktop, and mobile clients all use this one server-side
    web client; do not create separate Android, iOS, or desktop OAuth clients.
 
 Keep the generated client secret private. Do not commit it to the repository,
 put it in a client-side environment variable, or expose it in a browser build.
 
-### Configure Agora
+### Configure Agorbis
 
-Set these variables on the hosted Agora server (for example, in Railway's
+Set these variables on the hosted Agorbis server (for example, in Railway's
 service variables):
 
 ```bash
@@ -68,12 +68,12 @@ AGORA_PUBLIC_URL=https://agora.up.railway.app      # must match the redirect URI
 The same values can be set as `google_client_id`, `google_client_secret`,
 `google_allowed_emails`, and `public_url` in `config.json`. Environment values
 are persisted into that file at boot, so removing an environment variable
-later does not erase its last value. Restart or redeploy Agora after changing
+later does not erase its last value. Restart or redeploy Agorbis after changing
 them.
 
 `AGORA_PUBLIC_URL` should be the public HTTPS origin only, with no path or
 trailing slash. Setting it explicitly is strongly recommended behind a reverse
-proxy. Without it, Agora derives the callback origin from the request's `Host`
+proxy. Without it, Agorbis derives the callback origin from the request's `Host`
 and `X-Forwarded-Proto` headers and defaults to `http` when the forwarded
 protocol is absent.
 
@@ -88,7 +88,7 @@ valid invite link → config allowlist); the `google_allowed_emails` list is the
 fallback that lets a fresh email create a member account. An invite can assign
 a different instance role. With an empty allowlist, Google sign-in stays
 visible but the instance is invite-only: existing users and invited emails can
-sign in, while other accounts finish Google's flow and are refused by Agora.
+sign in, while other accounts finish Google's flow and are refused by Agorbis.
 
 Allowlist entries may be wildcards: `*@example.com` admits everyone at that
 domain, and a bare `*` is **open sign-up** — anyone with a Google (or Apple)
@@ -96,9 +96,9 @@ account gets a member account on your instance, so only use it on servers
 meant to be public. Both allowlists feed the same admission check, so a
 wildcard on either admits sign-ins from both providers.
 
-Google's audience and test-user settings and Agora's admission rules are two
+Google's audience and test-user settings and Agorbis's admission rules are two
 separate gates. Being a Google OAuth test user permits the Google consent flow;
-it does not grant access to the Agora instance. Conversely, an Agora allowlist
+it does not grant access to the Agorbis instance. Conversely, an Agorbis allowlist
 entry cannot bypass Google's test-user restriction while the OAuth app is in
 Testing.
 
@@ -108,7 +108,7 @@ After restarting or redeploying:
 
 1. Open `https://<your-agora-host>/api/auth/config` and confirm it contains
    `"google":{"enabled":true}`.
-2. Open Agora in a private browser window and confirm **Continue with Google**
+2. Open Agorbis in a private browser window and confirm **Continue with Google**
    appears.
 3. Sign in with an account admitted by an existing account, email invite,
    invite link, or allowlist entry.
@@ -118,23 +118,23 @@ Common failures:
 - **`redirect_uri_mismatch` from Google** — compare the complete URI shown in
   the error with the authorized redirect URI. The most common hosted cause is
   an unset `AGORA_PUBLIC_URL` combined with a proxy that does not send
-  `X-Forwarded-Proto`, causing Agora to generate an `http://` callback. Set
+  `X-Forwarded-Proto`, causing Agorbis to generate an `http://` callback. Set
   `AGORA_PUBLIC_URL` to the public HTTPS origin and redeploy.
 - **Google blocks access or says the app is being tested** — for an External
   app in Testing, add that exact Google account under test users. For broader
   access, move the OAuth app to In production and complete any verification
   Google requests.
 - **The account is not a member (`no_access`)** — Google authenticated the
-  account, but Agora did not find an existing user, applicable invitation, or
+  account, but Agorbis did not find an existing user, applicable invitation, or
   matching allowlist entry. Invite the email or update the allowlist and
-  restart. This is distinct from `disabled`, which means an Agora administrator
+  restart. This is distinct from `disabled`, which means an Agorbis administrator
   disabled an existing account.
 - **Google silently reuses the wrong account** — iPhone retries request
   Google's account chooser automatically. On the web, sign out of the wrong
   Google account or open `/api/auth/google/start?select_account=1` directly.
 - **`429 Too many sign-in attempts`** — wait for the short authentication rate
   limit window before retrying.
-- **Old settings remain after changing deployment variables** — Agora writes
+- **Old settings remain after changing deployment variables** — Agorbis writes
   these environment overrides into `config.json` at boot. Unsetting a variable
   does not clear the persisted value; replace it explicitly or edit the
   deployment's `config.json`, then restart.

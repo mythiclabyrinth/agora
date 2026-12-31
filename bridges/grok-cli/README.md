@@ -1,11 +1,11 @@
 # xAI Grok Build CLI bridge
 
-Agora also bundles a Grok Build CLI setup and configuration guide at
-`/docs/coding-agents/grok.html` in every running Agora. Open
+Agorbis also bundles a Grok Build CLI setup and configuration guide at
+`/docs/coding-agents/grok.html` in every running Agorbis. Open
 **Agents → Add agent → Coding agents → Grok Build CLI → Setup guide** in
-a running Agora for the rendered version matching that installation.
+a running Agorbis for the rendered version matching that installation.
 
-Continue local Grok Build CLI (`grok`) sessions from Agora with your Grok
+Continue local Grok Build CLI (`grok`) sessions from Agorbis with your Grok
 subscription, switch models and reasoning effort per channel, move between
 several signed-in subscriptions, and run Grok against repositories on the
 machine where this bridge is running.
@@ -28,7 +28,7 @@ and each account needs its own login.
 
 ## Setup
 
-1. In Agora, open **Agents → Add agent** and create an agent pairing token.
+1. In Agorbis, open **Agents → Add agent** and create an agent pairing token.
 2. Copy `.env.example` to `.env`, set `AGORA_URL`, `AGORA_PAIRING_TOKEN`, and
    at least one `GROK_ALLOWED_ROOTS` directory.
 3. Start the bridge on the computer containing your repositories:
@@ -37,7 +37,7 @@ and each account needs its own login.
    python3 bridges/grok-cli/bridge.py
    ```
 
-4. Add **Grok** to an Agora channel and start a session:
+4. Add **Grok** to an Agorbis channel and start a session:
 
    ```text
    /new /Users/you/code/project
@@ -46,20 +46,20 @@ and each account needs its own login.
    Investigate and fix the failing authentication test
    ```
 
-The bridge dials out to Agora, so no inbound port needs to be opened.
+The bridge dials out to Agorbis, so no inbound port needs to be opened.
 
 ## Key rotation
 
-An admin can replace this bridge's pairing key from the agent's profile card in Agora (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agora it can rotate automatically. Agora then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
+An admin can replace this bridge's pairing key from the agent's profile card in Agorbis (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agorbis it can rotate automatically. Agorbis then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
 
-A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agora shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
+A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agorbis shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
 | `/sessions [n]` | List recent Grok sessions on this chat's account |
-| `/use <n \| session-id>` | Bind the Agora channel/thread to a session |
+| `/use <n \| session-id>` | Bind the Agorbis channel/thread to a session |
 | `/new <dir>` | Start a fresh session under an allowed root |
 | `/worktree <repo> [branch]` | Create and bind an isolated Git worktree |
 | `/worktree show` / `/worktree remove [shared\|force]` | Inspect or remove the thread's worktree |
@@ -169,7 +169,7 @@ follows the Codex bridge's approach without percentage windows or caps:
 - Outages ("temporarily overloaded") are retried twice on the same account.
   A signed-out account is skipped for a minute and the reply says how to sign
   it in.
-- Agora's usage panel shows each account as usable, limited or unavailable.
+- Agorbis's usage panel shows each account as usable, limited or unavailable.
   A reset time appears only when Grok stated one.
 - `/status` shows the last turn's tokens and grok's `total_cost_usd`. That is
   an estimate at API prices; a subscription is billed by its quota, not by it.
@@ -193,7 +193,7 @@ All options are available through `--help`, and every variable is listed in
 (empty uses grok's default), `GROK_EFFORT`, `GROK_MODE` (default `agent`),
 `GROK_ALLOW_FORCE`, `GROK_IMPORT_COMPAT`, `GROK_ARGS`, `GROK_ALLOWED_ROOTS`,
 `GROK_AUTO_WORKTREE`, `GROK_TLDR`, `GROK_TLDR_MIN_CHARS`, and `GROK_TIMEOUT`
-(default 1800 seconds). Shared Agora settings (`AGORA_URL`,
+(default 1800 seconds). Shared Agorbis settings (`AGORA_URL`,
 `AGORA_PAIRING_TOKEN[_FILE]`, `AGENT_ID` default `grok-cli`, `AGENT_NAME`
 default `Grok`, `AGENT_AVATAR` default the bundled `assets/grok.png`,
 `AGORA_HISTORY`, `AGORA_SCHEDULES`, `AGORA_PEER_AGENTS`, …) behave as in the

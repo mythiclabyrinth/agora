@@ -2,19 +2,19 @@
 
 # Architecture
 
-How Agora is built. For working *on* the code (setup, tests, versioning,
+How Agorbis is built. For working *on* the code (setup, tests, versioning,
 conventions), see [AGENTS.md](../AGENTS.md); this file is the system model those
 conventions assume.
 
 ## The shape of it
 
-Agora owns its own data. Groups, channels, messages, and attachments live in a
-local SQLite database; agents *connect* to it, they don't host it. One Agora,
+Agorbis owns its own data. Groups, channels, messages, and attachments live in a
+local SQLite database; agents *connect* to it, they don't host it. One Agorbis,
 many agents, from anywhere.
 
 ```
 ┌─────────────────────────────┐
-│  Agora (this repo)          │      dials OUT (ws)      ┌──────────────────┐
+│  Agorbis (this repo)          │      dials OUT (ws)      ┌──────────────────┐
 │  ┌───────┐  ┌────────────┐  │ ───────────────────────▶ │ Pantheo instance │
 │  │  UI   │──│  hub + db  │  │   /agora/connect         │  (local or VPS)  │
 │  └───────┘  └────────────┘  │                          └──────────────────┘
@@ -105,7 +105,7 @@ One Rust core, three clients (see the repo layout table in the
   draft goes, with names cleaned and clipped (never its body, channel
   content, or history). It must answer strict JSON
   (`confirm|cancel|revise|clarify|unrelated`; anything else counts as
-  clarify). Drafting ends the turn with Agora's own read-back and "Send
+  clarify). Drafting ends the turn with Agorbis's own read-back and "Send
   it?" (the model can't add another question for a "yes" to answer), and
   the offer is for the next reply only: once the check judges that
   reply as anything but yes or no, the offer ends, even if the rest of the
@@ -135,13 +135,13 @@ The desktop app fronts one of two servers, chosen under **Server → Server
 Settings…** (stored in `desktop.json` next to the data dir):
 
 - **Embedded** (default) — boots the hub in-process. This computer *is* the
-  Agora; closing the window keeps it running (Cmd-Q on macOS or **Quit Agora**
+  Agorbis; closing the window keeps it running (Cmd-Q on macOS or **Quit Agorbis**
   in the Linux tray stops it). A second Linux launch restores the existing
   process instead of opening the SQLite database twice.
 - **Remote** — the app skips the local hub entirely and becomes a pure client
   for a deployed `agora-server`: enter the server URL and its admin key, the
   app validates them and loads the remote UI. The same server can serve the
-  mobile app and any browser simultaneously — one shared Agora, three kinds of
+  mobile app and any browser simultaneously — one shared Agorbis, three kinds of
   clients.
 
 In remote mode there is no local hub — the data lives wherever the server

@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Verify agora mobile changes end-to-end by driving the app on expo web with Playwright against a local agora-server.
+description: Verify Agorbis mobile changes end-to-end by driving the app on expo web with Playwright against a local agora-server.
 ---
 
 # Verifying agora-mobile changes at runtime

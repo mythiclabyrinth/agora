@@ -9,7 +9,7 @@ The iOS scope is an app that was recently opened and remains alive. Killed or
 evicted processes are not supported by this JS-only implementation. Delivery or
 replay after a later launch is not guaranteed; a delayed response can still submit
 an ask that remains pending. Do not interpret a missing confirmation as success.
-The existing foreground policy suppresses banners while Agora is active; test
+The existing foreground policy suppresses banners while Agorbis is active; test
 notification delivery with the app backgrounded. Real phone/Watch validation is
 required; successful Jest tests or Expo exports do not establish device delivery.
 
@@ -99,7 +99,7 @@ Success returns `{message, outcome: "recorded"}`. A duplicate with the same user
 and choice returns `already_recorded`; a different completed choice returns 409.
 The client posts first, uses the message returned with a conflict, and fetches
 state only when needed to reconcile a conflict or lost response. Feedback says
-“Response sent,” which means Agora recorded the choice, not that the agent
+“Response sent,” which means Agorbis recorded the choice, not that the agent
 executed it. Offline agents can miss the live frame,
 as with existing in-app submissions.
 
@@ -138,7 +138,7 @@ server URL; Forget Server also removes both URL copies. `agora_instance_admin`
 and `agora_push_token` are not read by the action executor and retain their
 existing keys/accessibility and logout cleanup. They have no new v2 copies.
 
-An unavailable credential read produces an “Open Agora to review this request”
+An unavailable credential read produces an “Open Agorbis to review this request”
 reminder without action buttons. A changed account epoch or known foreign binding
 suppresses feedback so an old callback cannot recreate another account's card.
 
@@ -154,8 +154,8 @@ their rendering or action delivery.
 Before claiming killed-process iOS reliability:
 
 1. Build an Expo config plugin and Swift delegate in a full Xcode environment.
-   Initialize Expo's notification manager first, install the Agora forwarding
-   delegate afterward, and forward all unrelated callbacks. Agora owns completion
+   Initialize Expo's notification manager first, install the Agorbis forwarding
+   delegate afterward, and forward all unrelated callbacks. Agorbis owns completion
    for its action callbacks until its bounded network work finishes. Expo's
    current delegate manager completes unconditionally after dispatch, so adding
    an ordinary Expo delegate is insufficient.

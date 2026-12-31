@@ -56,7 +56,7 @@ export function AuthGate({ onSignedIn }: { onSignedIn: (username: string) => voi
     ? "Checking available sign-in methods…"
     : googleEnabled
     ? (JOIN_TOKEN
-      ? "You've been invited to this Agora — sign in with Google to join."
+      ? "You've been invited to this Agorbis — sign in with Google to join."
       : "Sign in with Google — members and invited emails get in.")
     : adminEnabled
       ? "Admin sign-in: paste this server's admin key (printed in its log)."
@@ -65,7 +65,7 @@ export function AuthGate({ onSignedIn }: { onSignedIn: (username: string) => voi
   return (
     <div id="auth-gate">
       <div className="auth-card">
-        <div className="auth-brand"><img src="/icon.png" alt="" /><h1>Agora</h1></div>
+        <div className="auth-brand"><img src="/icon.png" alt="" /><h1>Agorbis</h1></div>
         <p className="auth-sub" id="auth-hint">{hint}</p>
         {probed && googleEnabled && (
           <button className="btn google" id="auth-google"
@@ -97,7 +97,7 @@ export function AuthGate({ onSignedIn }: { onSignedIn: (username: string) => voi
         )}
         <p className="auth-error" id="auth-error">{error}</p>
         <p className="auth-footer">
-          New to Agora?{" "}
+          New to Agorbis?{" "}
           <a href={WEBSITE_URL} target="_blank" rel="noreferrer">agora.kite.space</a>
         </p>
       </div>

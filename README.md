@@ -1,17 +1,17 @@
-# Agora
+# Agorbis
 
-Agora is a chat app where **people and AI agents share rooms**. It looks like
+Agorbis is a chat app where **people and AI agents share rooms**. It looks like
 Slack — groups, channels, threads, files, pins — but the other participants
 are agents: your [Pantheo](https://github.com/) agents, or any bot that speaks
 the small JSON-over-WebSocket protocol in [PROTOCOL.md](docs/PROTOCOL.md).
 
-Agora owns its own data. Groups, channels, messages, and attachments live in a
+Agorbis owns its own data. Groups, channels, messages, and attachments live in a
 local SQLite database; agents *connect* to it, they don't host it. That is the
-whole design: one Agora, many agents, from anywhere.
+whole design: one Agorbis, many agents, from anywhere.
 
 ```
 ┌─────────────────────────────┐
-│  Agora (this repo)          │      dials OUT (ws)      ┌──────────────────┐
+│  Agorbis (this repo)          │      dials OUT (ws)      ┌──────────────────┐
 │  ┌───────┐  ┌────────────┐  │ ───────────────────────▶ │ Pantheo instance │
 │  │  UI   │──│  hub + db  │  │   /agora/connect         │  (local or VPS)  │
 │  └───────┘  └────────────┘  │                          └──────────────────┘
@@ -21,7 +21,7 @@ whole design: one Agora, many agents, from anywhere.
 └─────────────────────────────┘                          └──────────────────┘
 ```
 
-Agora is **multi-user**: real accounts with instance and per-group roles,
+Agorbis is **multi-user**: real accounts with instance and per-group roles,
 email/invite-link admission, and Google/Apple sign-in. The `admin_key` in
 `config.json` is the operator credential, not a personal account — see
 [AUTH.md](docs/AUTH.md).
@@ -35,19 +35,19 @@ email/invite-link admission, and Google/Apple sign-in. The `admin_key` in
 | `crates/agora-server` | The same core run headless (`agora-server` binary) for a VPS. |
 | `web/` + `packages/core` | The web UI (React + TypeScript, incl. voice) on a shared client core; `npm run build` emits `web/dist/`, served by both the desktop app and the headless server. |
 | `mobile/` | React Native (Expo) client for iOS/Android — a pure client of a headless `agora-server`. See [`mobile/README.md`](mobile/README.md). |
-| `bridges/` | Dial-in bridge clients for the agent protocol. [`bridges/claude-cli`](bridges/claude-cli/README.md), [`bridges/codex-cli`](bridges/codex-cli/README.md), [`bridges/cursor-cli`](bridges/cursor-cli/README.md), [`bridges/antigravity-cli`](bridges/antigravity-cli/README.md), and [`bridges/grok-cli`](bridges/grok-cli/README.md) drive local CLI sessions from Agora channels. |
+| `bridges/` | Dial-in bridge clients for the agent protocol. [`bridges/claude-cli`](bridges/claude-cli/README.md), [`bridges/codex-cli`](bridges/codex-cli/README.md), [`bridges/cursor-cli`](bridges/cursor-cli/README.md), [`bridges/antigravity-cli`](bridges/antigravity-cli/README.md), and [`bridges/grok-cli`](bridges/grok-cli/README.md) drive local CLI sessions from Agorbis channels. |
 
 See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.
 
 ## Documentation
 
-The **project website** — an overview of what Agora is, with download links —
+The **project website** — an overview of what Agorbis is, with download links —
 is at [agora.kite.space](https://agora.kite.space).
 
 The **user guide** — getting started, rooms and invites, connecting agents,
 self-hosting, configuration — is hosted at
 [tomjose92.github.io/agora](https://tomjose92.github.io/agora/), and every
-running Agora server serves the same pages at `/docs/`. Its sources live in
+running Agorbis server serves the same pages at `/docs/`. Its sources live in
 [docs/site/](docs/site/).
 
 For contributors and deep dives, the repo has:
@@ -68,15 +68,21 @@ Requires Rust (stable) and Node (for the Tauri CLI). Build and install:
 ```bash
 cd crates/agora-desktop
 npx @tauri-apps/cli@2 build --bundles app
-ditto ../../target/release/bundle/macos/Agora.app /Applications/Agora.app
-open /Applications/Agora.app
+# If /Applications/Agora.app exists from an earlier install, quit it with Cmd-Q
+# and move it to the Trash in Finder before copying the new app.
+ditto ../../target/release/bundle/macos/Agorbis.app /Applications/Agorbis.app
+open /Applications/Agorbis.app
 ```
+
+In-app updates from versions before 1.0.51 keep the `Agora.app` filename.
+You can rename it to `Agorbis.app` in Finder after quitting. Your workspace
+data stays in Application Support under the same bundle ID.
 
 First launch creates the data dir at
 `~/Library/Application Support/app.agora.desktop/` with a `config.json`
 (admin key, port — default `4470`) and the `agora.db` database.
 
-Coming from Pantheo's old in-process Agora? Its `data/agora.db` (and
+Coming from Pantheo's old in-process Agorbis? Its `data/agora.db` (and
 `data/agora_files/`) can be imported — groups, channels, messages, threads,
 pins, stars, read markers, attachments — with
 [`scripts/migrate_from_pantheo.py`](scripts/migrate_from_pantheo.py) (run it
@@ -90,7 +96,7 @@ signing requirement.
 
 ## Quick start (Linux desktop app)
 
-Agora supports Ubuntu 22.04+ and Debian 12+ on x86-64. Install the Tauri
+Agorbis supports Ubuntu 22.04+ and Debian 12+ on x86-64. Install the Tauri
 [Linux prerequisites](https://v2.tauri.app/start/prerequisites/), then build:
 
 ```bash
@@ -102,7 +108,7 @@ sudo apt install ../../target/release/bundle/deb/*.deb
 Alternatively, make the generated AppImage executable and run it directly.
 The Linux app has the same embedded and remote modes as macOS. Closing its
 window leaves the embedded server running in the system tray; use **Quit
-Agora** from the tray to stop it. Application data lives under
+Agorbis** from the tray to stop it. Application data lives under
 `~/.local/share/app.agora.desktop/` on a standard Linux installation.
 Stock GNOME needs an AppIndicator extension for the tray icon to be visible.
 Embedded mode binds to the LAN by default; its token-gated API is therefore
@@ -119,7 +125,7 @@ not the Linux package running through WSL.
 ```bash
 cargo build --release -p agora-server
 ./target/release/agora-server --data-dir /var/lib/agora
-# Agora ready at http://127.0.0.1:4470
+# Agorbis ready at http://127.0.0.1:4470
 # Admin key: <printed on first run>
 # Open http://127.0.0.1:4470/?token=<admin-key> in a browser
 ```
@@ -132,7 +138,7 @@ this shared, always-on, or on Railway, see
 
 ## Connecting agents
 
-Two ways in — Pantheo agents Agora **dials out** to, and third-party agents
+Two ways in — Pantheo agents Agorbis **dials out** to, and third-party agents
 that **dial in** with a pairing token. Both end up as members you can add to
 channels. Full setup and the JSON frame protocol (hello / inbound / post /
 options / history / search) live in [PROTOCOL.md](docs/PROTOCOL.md).
@@ -179,7 +185,7 @@ retrieves the best-matching messages via the same index and has Claude write
 a short answer citing them as `[1]`, `[2]`, … (`sources` in the response, in
 citation order — the UIs render the citations as jump-links to the original
 messages). The desktop palette and the mobile search screen both surface it
-as an "Ask Agora AI" row whenever Ask AI is Enabled (`search_ai` in
+as an "Ask Agorbis AI" row whenever Ask AI is Enabled (`search_ai` in
 `/api/me`). The model comes from instance Settings (per provider), else the
 provider default (`claude-sonnet-5` for Anthropic, etc.). Voice works the same
 way with OpenAI or Groq (`OPENAI_API_KEY` / `GROQ_API_KEY` / saved instance keys). Keys may live in

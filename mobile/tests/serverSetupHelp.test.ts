@@ -21,7 +21,7 @@ describe("ServerSetupHelp", () => {
     expect(rendered).toContain("connects to a server run by you or your organization");
 
     const action = tree.root.findByProps({
-      accessibilityLabel: "Learn how to set up an Agora server",
+      accessibilityLabel: "Learn how to set up an Agorbis server",
     });
     expect(action.props.accessibilityRole).toBe("button");
     act(() => action.props.onPress());

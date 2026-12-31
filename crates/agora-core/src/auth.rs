@@ -36,7 +36,7 @@ const GOOGLE_SCOPE: &str = "openid email profile";
 /// Seconds of leeway on `exp` checks (id_token and sessions alike).
 const CLOCK_SKEW: i64 = 120;
 
-/// Session lifetime. Pantheo uses 12h for its admin dashboard; Agora sessions
+/// Session lifetime. Pantheo uses 12h for its admin dashboard; Agorbis sessions
 /// back long-lived desktop/mobile clients, so they last longer and a re-login
 /// is one Google tap.
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 3600;

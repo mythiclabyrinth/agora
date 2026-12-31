@@ -18,7 +18,7 @@ fetch; use --from to select an offline/local starting ref when necessary.
 EOF
 }
 
-git rev-parse --show-toplevel >/dev/null 2>&1 || die "run this inside an Agora checkout"
+git rev-parse --show-toplevel >/dev/null 2>&1 || die "run this inside an Agorbis checkout"
 common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
 main_root=$(dirname "$common_dir")
 worktrees_dir="$main_root/.worktrees"

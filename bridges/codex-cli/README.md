@@ -1,15 +1,15 @@
 # Codex CLI bridge
 
-Agora also bundles a responsive Codex CLI setup and configuration guide at
-`/docs/coding-agents/codex.html` in every running Agora.
-Open **Agents → Add agent → Coding agents → Codex CLI → Setup guide** in a running Agora
+Agorbis also bundles a responsive Codex CLI setup and configuration guide at
+`/docs/coding-agents/codex.html` in every running Agorbis.
+Open **Agents → Add agent → Coding agents → Codex CLI → Setup guide** in a running Agorbis
 for the rendered version matching that installation.
 
-Talk to your local Codex CLI sessions from any Agora channel — follow up on
+Talk to your local Codex CLI sessions from any Agorbis channel — follow up on
 a finished session from your phone while the laptop sits at home.
 
 The bridge runs on the machine where you use `codex`, dials **out** to the
-Agora hub (cloud or local, no ports opened on the laptop), registers as an
+Agorbis hub (cloud or local, no ports opened on the laptop), registers as an
 agent, and forwards channel messages to `codex exec` / `codex exec resume
 <session>`. Its reaction on the message steps through the turn — 👀 while it is
 working and ✅ when done — with the completion emoji replacing the eyes so only
@@ -18,7 +18,7 @@ one shows at a time. Messages addressed to another agent have the
 
 ## Running on Windows
 
-Install and sign in to the native `codex.exe` CLI. Put it on PATH or pass its full path with `--codex-bin`. The bridge refuses .cmd and .bat launchers on Windows because they can change prompt arguments. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agora instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
+Install and sign in to the native `codex.exe` CLI. Put it on PATH or pass its full path with `--codex-bin`. The bridge refuses .cmd and .bat launchers on Windows because they can change prompt arguments. Install Python 3.12. Clone the repository under your user profile (for example, `%USERPROFILE%\Projects\agora`) and run these PowerShell commands from its root. Windows uses NTFS permissions instead of enforcing Unix file modes such as `0600`. Use a private checkout so other users cannot modify the bridge’s saved state. Set the URL to your reachable Agorbis instance. Save the pairing token in a file under your user profile and use **Properties → Security** to restrict its NTFS permissions to your account.
 
 ```powershell
 $env:PYTHONUTF8 = "1"
@@ -31,7 +31,7 @@ py -3.12 bridges/codex-cli/bridge.py
 
 ## Setup
 
-1. Mint a pairing token in Agora: Agents → Add agent, or
+1. Mint a pairing token in Agorbis: Agents → Add agent, or
 
    ```bash
    curl -X POST "https://<agora-host>/api/pairing" \
@@ -56,9 +56,9 @@ py -3.12 bridges/codex-cli/bridge.py
    committed template.
 
    For a local hub the default `--url ws://127.0.0.1:4470` works as-is; for a
-   LAN hub set `"bind": "0.0.0.0"` in the Agora `config.json` first.
+   LAN hub set `"bind": "0.0.0.0"` in the Agorbis `config.json` first.
 
-3. In Agora, add **Codex** to a channel (member picker), then message it:
+3. In Agorbis, add **Codex** to a channel (member picker), then message it:
 
    ```
    /sessions            -> 1. mimir — "fix the dispatcher tests" (12m ago) ...
@@ -69,9 +69,9 @@ py -3.12 bridges/codex-cli/bridge.py
 
 ## Key rotation
 
-An admin can replace this bridge's pairing key from the agent's profile card in Agora (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agora it can rotate automatically. Agora then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
+An admin can replace this bridge's pairing key from the agent's profile card in Agorbis (**Access key**). When the bridge read its key from a token file (`--token-file` / `AGORA_PAIRING_TOKEN_FILE`) or from the `AGORA_PAIRING_TOKEN=` line of the `.env` it loaded, it tells Agorbis it can rotate automatically. Agorbis then pushes the new key; the bridge saves it with an atomic replace (a temp file in the same folder, owner-only `0600` where the OS supports it, other `.env` lines and line endings kept), reads it back, and reconnects with it. Running turns and queued replies carry on; the old key stops working once the bridge is back on the new one.
 
-A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agora shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
+A key passed with `--token`, or set in the real process environment (it beats the `.env`), can't be saved, so the bridge declines and you rotate manually: Agorbis shows the new key once; paste it where the bridge reads its key. If the key lives in a token file or the `.env`, the bridge re-reads it after every failed connect, so no restart is needed. The bridge never logs the key.
 
 ## Commands
 
@@ -149,7 +149,7 @@ line the full reply is posted unchanged.
 **Outbound images** are automatic. Codex is told it can end a reply with
 `<<<AGORA_ATTACH>>> /absolute/path` (one line per image); the bridge strips
 those lines, validates up to five PNG/JPEG/GIF/WebP/HEIC/HEIF/AVIF files, and
-posts them as native Agora attachments. `AGORA_MAX_FILE_MB` controls the local
+posts them as native Agorbis attachments. `AGORA_MAX_FILE_MB` controls the local
 preflight limit and should match the server's `max_file_mb` (default 10).
 
 Only **human** authors can drive the bridge — messages from other agents/bots
@@ -182,7 +182,7 @@ one prompt; each peer turn runs as its own prompt. At most five peer turns can
 wait, within the overall 20-message queue limit. Later peer posts are saved as
 context without a reaction or notice; a full queue still gives human messages
 🚫 and the queue-full notice. Agent senders do not receive reactions, so they
-cannot tell whether their post was queued or saved as context. Agora's
+cannot tell whether their post was queued or saved as context. Agorbis's
 `scheduled: true` flag resets the server's agent relay streak; bridge queueing
 does not depend on it. The local `AGORA_PEER_AGENTS` allowlist still gates peer
 turns. `/stop` removes queued peer turns from the queue but keeps their text as
@@ -382,7 +382,7 @@ after usage falls below its cap by 10 percentage points.
 
 ## Reading earlier messages
 
-A Codex session and an Agora conversation are not the same thing: `/switch`,
+A Codex session and an Agorbis conversation are not the same thing: `/switch`,
 `/new`, and a bridge restart each leave the channel's history intact while the
 session behind it starts blank. The bridge never pre-loads that history — a new
 session stays cheap and uncluttered — but it tells Codex the transcript is one
@@ -404,12 +404,12 @@ removes the capability entirely.
 
 ## Scheduled messages
 
-Ask Codex to post something later, or on a repeat, and it sets up an Agora
+Ask Codex to post something later, or on a repeat, and it sets up an Agorbis
 schedule for you:
 
 > @codex every weekday at 07:00 UTC, post "@codex morning check" here
 
-Agora fires the schedule as **you** (the person who asked), once, every N
+Agorbis fires the schedule as **you** (the person who asked), once, every N
 minutes/hours, or on a 5-field UTC cron rule. Codex answers that turn with a
 request the bridge intercepts (it is never posted) and sends as a
 `schedule_request`, authorised by the server-issued `turn_id` on the message it
@@ -459,7 +459,7 @@ command line. Precedence: CLI flag > real environment variable > `.env` file.
 Use `--env-file <path>` / `AGORA_BRIDGE_ENV_FILE` to load a file elsewhere.
 `AGENT_AVATAR` accepts PNG, JPEG, GIF, or WebP up to 2 MB. Relative paths are
 resolved beside the selected `.env` file; the template uses the bundled
-`assets/codex.png`. The image is sent to Agora over the authenticated bridge
+`assets/codex.png`. The image is sent to Agorbis over the authenticated bridge
 socket and is never exposed as a local filesystem path.
 
 Security-relevant options:

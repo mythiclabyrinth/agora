@@ -1,4 +1,4 @@
-/* Root: session → ApiProvider → authed layout (topbar + agora panes).
+/* Root: session → ApiProvider → authed layout (topbar + Agorbis panes).
    The auth gate shows when there is no token or /api/me rejects it. */
 
 import { useEffect, useMemo, useRef, useState } from "react";

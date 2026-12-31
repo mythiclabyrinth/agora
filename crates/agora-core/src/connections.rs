@@ -212,7 +212,7 @@ impl ConnectionManager {
 
         // Declare who we are before any traffic: the other side uses this
         // stable id + display name to keep this app's chats apart from other
-        // connected Agoras (sessions, bindings, targeted delivery).
+        // connected Agorbis instances (sessions, bindings, targeted delivery).
         let ident = json!({
             "type": "identify",
             "agora_id": self.config.instance_id(),
@@ -338,7 +338,7 @@ impl ConnectionManager {
     }
 }
 
-/// Build the `hello` frame an Agora endpoint sends after accepting a
+/// Build the `hello` frame an Agorbis endpoint sends after accepting a
 /// connection (used by tests and by the dial-in handler documentation).
 pub fn hello_frame(agents: &[Value]) -> Value {
     json!({"type": "hello", "agents": agents})
