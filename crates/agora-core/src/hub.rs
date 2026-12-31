@@ -847,11 +847,16 @@ impl Hub {
     /// frame binding will silently drop everything it sends from here on,
     /// and without the notice a bridge whose id was claimed (two bridges
     /// left on the default id, say) would stay mute with no diagnostic.
+    /// A key-rotation handover is not a claim: the same pairing record's
+    /// new-key socket taking over from its old-key socket is expected, and
+    /// the old socket is being drained and closed by the commit anyway.
     pub fn register_agent(&self, handle: AgentHandle) {
         {
             let st = self.state.lock().unwrap();
             if let Some(displaced) = st.agents.get(&handle.agent_id) {
-                if displaced.conn_id != handle.conn_id {
+                if displaced.conn_id != handle.conn_id
+                    && !Self::is_rotation_handover(&st, displaced, &handle)
+                {
                     tracing::warn!(
                         agent_id = handle.agent_id,
                         displaced_conn_id = displaced.conn_id,
@@ -878,6 +883,21 @@ impl Hub {
         let mut st = self.state.lock().unwrap();
         st.last_usage_refresh.remove(&handle.agent_id);
         st.agents.insert(handle.agent_id.clone(), handle);
+    }
+
+    /// Both sockets are dial-in sockets of the same pairing record (the
+    /// source names it) yet authenticated with different keys. One record
+    /// only ever holds two keys while a rotation is in flight (current and
+    /// next), so this is the bridge moving to its new key. Two bridges on
+    /// the same key — the real misconfiguration — still warn.
+    fn is_rotation_handover(st: &HubState, displaced: &AgentHandle, handle: &AgentHandle) -> bool {
+        if displaced.source != handle.source || !handle.source.starts_with("pairing:") {
+            return false;
+        }
+        match (st.pairing_conns.get(&displaced.conn_id), st.pairing_conns.get(&handle.conn_id)) {
+            (Some(old), Some(new)) => old.token != new.token,
+            _ => false,
+        }
     }
 
     /// A dial-in bridge socket authenticated with `token`; up from the WS
@@ -6873,6 +6893,51 @@ mod tests {
         let st = h.pairing_status();
         assert!(!st.contains_key("tok-a"));
         assert!(st.contains_key("tok-b"));
+    }
+
+    #[test]
+    fn rotation_handover_is_not_reported_as_displacement() {
+        let h = hub();
+        let handle = |conn_id, source: &str, tx| AgentHandle {
+            agent_id: "claw-1".into(),
+            agent_name: "Claw".into(),
+            requires_mention: false,
+            bot_loop_limit: None,
+            wants_context_feed: false,
+            schedules: false,
+            has_avatar: false,
+            avatar_v: 0,
+            source: source.into(),
+            conn_id,
+            tx,
+        };
+        // Old-key socket, then the same pairing record's new-key socket.
+        let old = h.next_conn_id();
+        h.register_pairing_conn(old, "tok-old");
+        let (old_tx, mut old_rx) = unbounded_channel();
+        h.register_agent(handle(old, "pairing:p1", old_tx));
+        let new = h.next_conn_id();
+        h.register_pairing_conn(new, "tok-new");
+        let (new_tx, mut new_rx) = unbounded_channel();
+        h.register_agent(handle(new, "pairing:p1", new_tx));
+        assert!(old_rx.try_recv().is_err(), "handover must not tell the old socket it was claimed");
+        assert_eq!(h.agent_handle("claw-1").unwrap().conn_id, new);
+
+        // A second bridge on the SAME key is a genuine claim.
+        let dup = h.next_conn_id();
+        h.register_pairing_conn(dup, "tok-new");
+        let (dup_tx, mut dup_rx) = unbounded_channel();
+        h.register_agent(handle(dup, "pairing:p1", dup_tx));
+        let notice = last_frame(&mut new_rx, "error").expect("displaced socket is told");
+        assert_eq!(notice["frame_type"], "hello");
+
+        // Another pairing record (different key, different source) claiming
+        // the id is a genuine claim too.
+        let other = h.next_conn_id();
+        h.register_pairing_conn(other, "tok-other");
+        let (other_tx, _other_rx) = unbounded_channel();
+        h.register_agent(handle(other, "pairing:p2", other_tx));
+        assert!(last_frame(&mut dup_rx, "error").is_some());
     }
 
     #[test]

@@ -23,6 +23,8 @@ class PairingApi extends ApiClient {
   posts: Array<{ path: string; body: unknown }> = [];
   deletes: string[] = [];
   failPost: Error | null = null;
+  others: PairingToken[] = [];
+  holdPost: Promise<void> | null = null;
 
   constructor(initial: Partial<PairingToken> = {}) {
     super({ baseUrl: "https://agora.example", token: "test" });
@@ -30,11 +32,12 @@ class PairingApi extends ApiClient {
       rotation: null, auto_rotate: { ok: true, agent_id: "atlas" }, ...initial };
   }
   override async get<T>(path: string): Promise<T> {
-    if (path === "/api/pairing") return { tokens: [this.pairing] } as T;
+    if (path === "/api/pairing") return { tokens: [this.pairing, ...this.others] } as T;
     throw new Error(`Unexpected GET ${path}`);
   }
   override async post<T>(path: string, body?: unknown): Promise<T> {
     this.posts.push({ path, body });
+    if (this.holdPost) await this.holdPost;
     if (this.failPost) throw this.failPost;
     if ((body as { mode: string }).mode === "manual") {
       this.pairing = { ...this.pairing, rotation: null };
@@ -55,12 +58,12 @@ let client: QueryClient;
 afterEach(() => { act(() => tree?.unmount()); client?.clear(); });
 beforeEach(() => jest.clearAllMocks());
 
-async function render(api: PairingApi) {
+async function render(api: PairingApi, pairingId = "pair-1") {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false, gcTime: Infinity } } });
   await act(async () => {
     tree = TestRenderer.create(React.createElement(QueryClientProvider, { client },
       React.createElement(ApiProvider, { client: api },
-        React.createElement(AgentAccessKey, { agentId: "atlas", agentName: "Atlas", pairingId: "pair-1" }))));
+        React.createElement(AgentAccessKey, { agentId: "atlas", agentName: "Atlas", pairingId }))));
   });
   await flush();
 }
@@ -180,4 +183,38 @@ test("the section stays hidden when the pairing is gone", async () => {
   api.pairing = { ...api.pairing, id: "other" };
   await render(api);
   expect(tree.root.findAll((node) => node.props.accessibilityLabel === "Access key")).toHaveLength(0);
+});
+
+test("a legacy name source resolves to the one pairing with that name", async () => {
+  await render(new PairingApi(), "Laptop");
+  expect(tree.root.findAll((node) => node.props.accessibilityLabel === "Access key")).not.toHaveLength(0);
+  expect(button("Rotate key")).toBeDefined();
+});
+
+test("a legacy name shared by two pairings resolves to neither", async () => {
+  const api = new PairingApi();
+  api.others = [{ ...api.pairing, id: "pair-2", token: "other-key" }];
+  await render(api, "Laptop");
+  expect(tree.root.findAll((node) => node.props.accessibilityLabel === "Access key")).toHaveLength(0);
+});
+
+test("manual rotation is inert while another key request is in flight", async () => {
+  const api = new PairingApi();
+  let release!: () => void;
+  api.holdPost = new Promise<void>((resolve) => { release = resolve; });
+  await render(api);
+  expect(button("Rotate manually").props.disabled).toBe(false);
+  await press("Rotate key");
+  expect(button("Rotate manually").props.disabled).toBe(true);
+  await press("Rotate manually");
+  expect(button("Confirm: Rotate manually")).toBeUndefined();
+  await act(async () => { release(); });
+  await flush();
+  expect(api.posts).toHaveLength(1);
+});
+
+test("a rotation on hold because the key is shared says so and isn't called stalled", async () => {
+  await render(new PairingApi({ rotation: { ...rotationAt("saved", 600), blocked_by: "helper" } }));
+  expect(hasText(/^On hold: another agent \(helper\)/)).toBe(true);
+  expect(hasText(/If the bridge is stuck/)).toBe(false);
 });

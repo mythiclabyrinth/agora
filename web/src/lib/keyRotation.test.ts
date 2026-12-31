@@ -6,6 +6,7 @@ import {
   CANCEL_SENT_TEXT,
   cancelWarningText,
   canAutoRotate,
+  pairingForSource,
   pairingIdFromSource,
   rotationPending,
   rotationStalled,
@@ -23,6 +24,18 @@ describe("key rotation helpers", () => {
     expect(pairingIdFromSource("pairing:")).toBeNull();
     expect(pairingIdFromSource("bridge")).toBeNull();
     expect(pairingIdFromSource(undefined)).toBeNull();
+  });
+
+  it("resolves a source by pairing id, else by a name only one pairing has", () => {
+    const a = { id: "p1", name: "claude" };
+    const b = { id: "p2", name: "codex" };
+    const c = { id: "p3", name: "codex" };
+    expect(pairingForSource([a, b], "p2")).toBe(b);
+    expect(pairingForSource([a, b], "claude")).toBe(a);  // legacy "pairing:<name>" row
+    expect(pairingForSource([a, b, c], "codex")).toBeUndefined();  // ambiguous name
+    expect(pairingForSource([a, { id: "claude", name: "x" }], "claude")?.id).toBe("claude");  // id wins
+    expect(pairingForSource([a], "nope")).toBeUndefined();
+    expect(pairingForSource(undefined, "p1")).toBeUndefined();
   });
 
   it("offers auto only for the agent the server named", () => {
@@ -44,6 +57,12 @@ describe("key rotation helpers", () => {
   it("describes each state in plain words", () => {
     expect(rotationStatusText(rotation("sent"), "Claude")).toBe("Sent the new key to Claude, waiting for it to save it…");
     expect(rotationStatusText(rotation("saved"), "Claude")).toMatch(/^Saved by the bridge/);
+    expect(rotationStatusText({ ...rotation("saved"), blocked_by: "helper" }, "Claude"))
+      .toMatch(/^On hold: another agent \(helper\)/);
+    expect(rotationStatusText({ ...rotation("sent"), blocked_by: "helper" }, "Claude")).toMatch(/^On hold/);
+    expect(rotationStatusText({ ...rotation("failed"), error: "disk is read-only." }, "Claude"))
+      .toBe("Rotation stopped: disk is read-only. The current key still works.");
+    expect(rotationStatusText(rotation("failed"), "Claude")).toMatch(/^The bridge couldn't save/);
     expect(rotationStatusText(rotation("failed", 1, "token file is read-only"), "Claude"))
       .toContain("token file is read-only");
   });

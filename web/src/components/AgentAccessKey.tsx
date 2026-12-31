@@ -11,6 +11,7 @@ import {
   canAutoRotate,
   cancelWarningText,
   MANUAL_ROTATE_TEXT,
+  pairingForSource,
   ROTATION_COMMITTED_TEXT,
   ROTATION_STALLED_TEXT,
   rotationPending,
@@ -45,7 +46,7 @@ export function AgentAccessKey({ agentId, agentName, pairingId }: {
 }) {
   const pairings = usePairingTokens(true);
   const { rotate, cancelRotation } = usePairingMutations();
-  const pairing = pairings.data?.find(p => p.id === pairingId);
+  const pairing = pairingForSource(pairings.data, pairingId);
   const rotation = pairing?.rotation ?? null;
   const pending = rotationPending(rotation);
   const now = useNowSecs(pending);

@@ -6844,6 +6844,16 @@ async fn rotate_pairing(
 /// happen under the config lock so a cancel/manual/revoke cannot slip in
 /// between and leave a bridge holding a key the server already dropped.
 fn start_auto_rotation(state: &AppState, id: &str) -> Result<Json<Value>, ApiError> {
+    start_auto_rotation_with(state, id, || {})
+}
+
+/// `before_commit` runs between the unlocked pre-check and the locked
+/// re-check; tests use it to change the world in that window.
+fn start_auto_rotation_with(
+    state: &AppState,
+    id: &str,
+    before_commit: impl FnOnce(),
+) -> Result<Json<Value>, ApiError> {
     let snapshot = state.config.snapshot();
     let pairing = snapshot
         .pairing_tokens
@@ -6862,18 +6872,32 @@ fn start_auto_rotation(state: &AppState, id: &str) -> Result<Json<Value>, ApiErr
         ));
     };
     let checked_token = pairing.token.clone();
+    before_commit();
     state.config.transact(|data, persist| {
-        let pairing = data
+        let index = data
             .pairing_tokens
-            .iter_mut()
-            .find(|t| t.id == id)
+            .iter()
+            .position(|t| t.id == id)
             .ok_or_else(unknown_pairing)?;
+        let pairing = &data.pairing_tokens[index];
         if pairing.token != checked_token {
             return Err(err(StatusCode::CONFLICT, "The key changed meanwhile — try again"));
         }
         if pairing.rotation_pending() {
             return Err(err(StatusCode::CONFLICT, "A key rotation is already in progress"));
         }
+        // The pre-check ran unlocked: a sibling may have registered on this
+        // key, or the agent dropped, since. Sending the new key to one agent
+        // of a shared key would lock the others out at commit.
+        let known = state.hub.store.known_agents();
+        let recheck = auto_rotate_eligibility(state, pairing, &data.pairing_tokens, &known);
+        if !recheck.ok || recheck.agent_id.as_deref() != Some(agent_id.as_str()) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                recheck.reason.as_deref().unwrap_or("The agents on this key changed meanwhile — try again"),
+            ));
+        }
+        let pairing = &mut data.pairing_tokens[index];
         let previous = (pairing.next_token.take(), pairing.rotation.take());
         let next_token = new_token();
         let at = now();
@@ -6882,6 +6906,7 @@ fn start_auto_rotation(state: &AppState, id: &str) -> Result<Json<Value>, ApiErr
             agent_id,
             state: RotationState::Sent,
             error: None,
+            blocked_by: None,
             started_at: at,
             updated_at: at,
         };
@@ -7055,9 +7080,21 @@ fn on_pairing_agent_registered(state: &AppState, pairing_id: &str, socket_token:
         }
         let Some(rotation) = pairing.rotation.clone() else { return };
         if rotation.agent_id != agent_id {
+            // Another agent on the OLD key while a rotation is pending: the
+            // key is shared, and the commit would cut that agent off. (One
+            // that arrives on the next key already has it, e.g. bridges that
+            // share a key file, and loses nothing at commit.)
+            if pairing.token == socket_token && sibling_joined_rotation(pairing, agent_id) {
+                tracing::info!(pairing_id = %pairing_id, "pairing key rotation on hold: key is shared");
+                persist(data);
+            }
             return;
         }
         let Some(next) = pairing.next_token.clone() else { return };
+        if rotation.blocked_by.is_some() {
+            // On hold: both keys work; the admin finishes it manually.
+            return;
+        }
         if next == socket_token {
             let old = std::mem::replace(&mut pairing.token, next);
             pairing.next_token = None;
@@ -7072,6 +7109,21 @@ fn on_pairing_agent_registered(state: &AppState, pairing_id: &str, socket_token:
             state.hub.send_to_pairing_agent(socket_token, agent_id, rotate_token_frame(&rotation, &next));
         }
     });
+}
+
+/// A second agent registered during a pending rotation: the key is shared
+/// after all. Neither failing (the expected bridge may already hold only the
+/// new key, even in "sent") nor committing (that would cut the sibling off)
+/// is safe, so the rotation goes on hold with both keys valid until the
+/// admin cancels or rotates manually.
+fn sibling_joined_rotation(pairing: &mut PairingToken, agent_id: &str) -> bool {
+    let Some(rotation) = pairing.rotation.as_mut() else { return false };
+    if rotation.blocked_by.is_some() {
+        return false;
+    }
+    rotation.blocked_by = Some(agent_id.to_string());
+    rotation.updated_at = now();
+    true
 }
 
 // ----------------------------------------------------------- push tokens
@@ -7574,6 +7626,9 @@ async fn handle_agent_socket(
                         let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
                         if frame["type"] == "rotate_token_result" {
                             handle_rotate_token_result(&state, &source_id, &token, conn_id, &frame);
+                            // The ack is an ordering marker (everything sent before
+                            // `saved` was handled), so it goes out even when the
+                            // saved reply itself was rejected as stale or foreign.
                             if let Some(ack) = rotate_token_ack(&frame) {
                                 let _ = tx.send(ack);
                             }
@@ -13842,6 +13897,11 @@ mod tests {
         assert!(rot_pairing(&state).rotation.is_some());
 
         let _fresh = fake_bridge(&state, &next, "bot", &["rotate_token"]);
+        // The handover is expected: the old-key socket is not told its id
+        // was claimed by another connection.
+        while let Ok(frame) = again.rx.try_recv() {
+            assert_ne!(frame["type"], "error", "handover sent a displacement error: {frame}");
+        }
         let committed = rot_pairing(&state);
         assert_eq!(committed.token, next);
         assert!(committed.next_token.is_none() && committed.rotation.is_none());
@@ -13903,6 +13963,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sibling_joining_mid_rotation_puts_it_on_hold_with_both_keys_valid() {
+        for saved in [false, true] {
+            let (state, _dir) = rotation_state();
+            let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+            let started = rotate(&state, "boss", "auto").await.unwrap();
+            let rid = started["rotation"]["id"].as_str().unwrap().to_string();
+            let next = rot_pairing(&state).next_token.unwrap();
+            rotate_frames(&mut bot.rx);
+            if saved {
+                handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, true, "saved"));
+            }
+            let helper = fake_bridge(&state, ROT_OLD, "helper", &[]);
+            let held = rot_pairing(&state).rotation.unwrap();
+            assert_eq!(held.blocked_by.as_deref(), Some("helper"));
+            // A repeated "saved" (resend) does not clear the hold.
+            handle_rotate_token_result(&state, ROT_PAIRING, ROT_OLD, bot.conn_id, &result_frame(&rid, true, "saved"));
+            assert_eq!(rot_pairing(&state).rotation.unwrap().blocked_by.as_deref(), Some("helper"));
+            // The expected bridge reconnecting on the new key does not commit.
+            let _bot_new = fake_bridge(&state, &next, "bot", &["rotate_token"]);
+            let after = rot_pairing(&state);
+            assert_eq!(after.token, ROT_OLD);
+            assert!(after.rotation.is_some());
+            assert!(state.config.valid_pairing_id(ROT_OLD).is_some());
+            assert!(state.config.valid_pairing_id(&next).is_some());
+            assert!(!closed(&helper.close).await, "the sibling keeps its connection");
+        }
+    }
+
+    #[tokio::test]
     async fn cancel_manual_and_revoke_during_rotation_cover_both_keys() {
         // Cancel: next key stops working, its sockets close, old key stays.
         let (state, _dir) = rotation_state();
@@ -13957,6 +14046,44 @@ mod tests {
         let failed = json!({"type": "rotate_token_result", "rotation_id": "r1", "ok": false, "stage": "before_write"});
         assert_eq!(rotate_token_ack(&failed), None);
         assert_eq!(rotate_token_ack(&json!({"type": "rotate_token_result", "ok": true, "stage": "saved"})), None);
+    }
+
+    #[tokio::test]
+    async fn auto_rotation_rechecks_eligibility_under_the_config_lock() {
+        let (state, _dir) = rotation_state();
+        let mut bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        // A sibling registers on the key after the unlocked pre-check passed.
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.store.upsert_agent("sibling", "Sibling", &format!("pairing:{ROT_PAIRING}"), false, false, 0);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.0["detail"].as_str().unwrap().contains("Shared by 2 agents"));
+        assert!(rot_pairing(&state).next_token.is_none() && rot_pairing(&state).rotation.is_none());
+        assert!(rotate_frames(&mut bot.rx).is_empty(), "no key may be sent after a failed re-check");
+        state.hub.store.remove_agent("sibling");
+
+        // A legacy `pairing:{name}` sibling counts the same way.
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.store.upsert_agent("old-bot", "Old bot", "pairing:claude", false, false, 0);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        state.hub.store.remove_agent("old-bot");
+
+        // The agent dropping in the window is refused as well.
+        let conn_id = bot.conn_id;
+        let refused = start_auto_rotation_with(&state, ROT_PAIRING, || {
+            state.hub.unregister_connection(conn_id);
+        })
+        .unwrap_err();
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.0["detail"].as_str().unwrap().contains("offline"));
+        assert!(rot_pairing(&state).next_token.is_none());
+
+        // With nothing changed in the window it goes through.
+        let _bot = fake_bridge(&state, ROT_OLD, "bot", &["rotate_token"]);
+        assert!(start_auto_rotation_with(&state, ROT_PAIRING, || {}).is_ok());
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@ import { useEffect, useState } from "react";
 import { keys } from "./keys";
 import { memberRemovalPath, resolveMemberGroupId } from "./memberPaths";
 import { useApi } from "./context";
-import { ApiError } from "./client";
+import { ApiError, type ApiClient } from "./client";
 import { useLive } from "../state/live";
 import { useMessageDrafts, type DraftRow } from "../state/drafts";
 import {
@@ -1534,6 +1534,22 @@ export function useAgentSources(enabled = true, poll = false) {
   });
 }
 
+/** Revoke a pairing key. A 404 means no pairing holds that key any more
+    (revoked from another tab or device), so it counts as done: the caller
+    refetches the list instead of showing an error. */
+export async function revokePairing(
+  api: Pick<ApiClient, "delete">,
+  token: string,
+): Promise<{ ok: true; alreadyRevoked?: true }> {
+  try {
+    await api.delete(`/api/pairing/${encodeURIComponent(token)}`);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { ok: true, alreadyRevoked: true };
+    throw error;
+  }
+}
+
 export function usePairingMutations() {
   const api = useApi();
   const qc = useQueryClient();
@@ -1548,7 +1564,7 @@ export function usePairingMutations() {
       onSuccess: invalidate,
     }),
     revoke: useMutation({
-      mutationFn: (token: string) => api.delete(`/api/pairing/${encodeURIComponent(token)}`),
+      mutationFn: (token: string) => revokePairing(api, token),
       onSuccess: invalidate,
     }),
     /** "auto" pushes a new key to the live bridge ({rotation}); "manual"

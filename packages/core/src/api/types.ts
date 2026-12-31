@@ -894,6 +894,9 @@ export interface PairingRotation {
   agent_id: string;
   state: PairingRotationState;
   error?: string;
+  /** Another agent joined this key mid-rotation: on hold, both keys work,
+      it never commits by itself; cancel or rotate manually. */
+  blocked_by?: string;
   started_at: number;
   updated_at: number;
 }

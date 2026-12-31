@@ -6,10 +6,25 @@ import type { PairingRotation, PairingToken } from "@agora/core";
 /** A pending rotation with no progress for this long gets restart guidance. */
 export const ROTATION_STALL_SECS = 120;
 
-/** "pairing:<id>" → "<id>"; anything else (bridge, pantheo, …) → null. */
+/** "pairing:<id>" → "<id>" (or a legacy "<name>"; see pairingForSource); anything else (bridge, pantheo, …) → null. */
 export function pairingIdFromSource(source: string | null | undefined): string | null {
   if (!source?.startsWith("pairing:")) return null;
   return source.slice("pairing:".length) || null;
+}
+
+/** The pairing an agent's source names. Agents that registered before
+    sources carried the pairing id were recorded as "pairing:<name>"; such a
+    source resolves by name only while exactly one pairing has that name
+    (the server's unique_legacy_pairing_name rule). */
+export function pairingForSource<T extends Pick<PairingToken, "id" | "name">>(
+  pairings: readonly T[] | undefined,
+  ref: string,
+): T | undefined {
+  if (!pairings) return undefined;
+  const byId = pairings.find((p) => p.id === ref);
+  if (byId) return byId;
+  const named = pairings.filter((p) => p.name === ref);
+  return named.length === 1 ? named[0] : undefined;
 }
 
 export function rotationPending(rotation: PairingRotation | null | undefined): boolean {
@@ -17,7 +32,8 @@ export function rotationPending(rotation: PairingRotation | null | undefined): b
 }
 
 export function rotationStalled(rotation: PairingRotation | null | undefined, nowSecs: number): boolean {
-  if (!rotation || !rotationPending(rotation)) return false;
+  // On hold is a known state with its own guidance, not a stall.
+  if (!rotation || !rotationPending(rotation) || rotation.blocked_by) return false;
   const since = rotation.updated_at || rotation.started_at;
   return nowSecs - since > ROTATION_STALL_SECS;
 }
@@ -34,12 +50,18 @@ export function autoRotateReason(pairing: PairingToken, agentId: string): string
 }
 
 export function rotationStatusText(rotation: PairingRotation, agentName: string): string {
+  if (rotation.blocked_by && rotation.state !== "failed") {
+    return `On hold: another agent (${rotation.blocked_by}) also uses this key, so finishing would cut it off. Both keys work for now — rotate manually and give every bridge the new key, or cancel.`;
+  }
   switch (rotation.state) {
     case "sent": return `Sent the new key to ${agentName}, waiting for it to save it…`;
     case "saved": return "Saved by the bridge — waiting for it to reconnect with the new key…";
     case "failed": {
+      // The bridge's own error, or the server's reason (e.g. the key became shared).
       const error = rotation.error?.trim().replace(/[.!?]+$/, "");
-      return `The bridge couldn't save the new key${error ? `: ${error}` : ""}. The current key still works.`;
+      return error
+        ? `Rotation stopped: ${error}. The current key still works.`
+        : "The bridge couldn't save the new key. The current key still works.";
     }
   }
 }

@@ -25,6 +25,8 @@ Only dependency: `pip install websockets`.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import argparse
 import asyncio
 import base64
@@ -1172,7 +1174,8 @@ def _download_attachment(http_base: str, token: str, agent_id: str, att: dict, p
 
 
 def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = "",
-                            token: str = "", agent_id: str = "") -> tuple[list[Path], list[Path], list[str]]:
+                            token: str | Callable[[], str] = "",
+                            agent_id: str = "") -> tuple[list[Path], list[Path], list[str]]:
     """Write inlined attachment bytes into ``dest_dir`` for agy to read.
 
     The hub inlines files up to a size cap as base64 (``data_b64``); larger
@@ -1180,6 +1183,10 @@ def materialize_attachments(attachments: list, dest_dir: Path, http_base: str = 
     ``(saved, images, notes)``: the saved paths, the subset that are images (attached to the run
     as local paths in the prompt), and human/agent-readable
     note lines describing every attachment to append to the prompt.
+
+    ``token`` is the pairing key for those downloads: a string, or a
+    zero-arg callable returning the current key (asked per download, so a
+    key rotation mid-batch is picked up).
     """
     saved: list[Path] = []
     images: list[Path] = []
@@ -3638,6 +3645,46 @@ class Bridge:
             frame["rotated"] = rotated
         return frame
 
+    def _start_sender(self, ws) -> asyncio.Task:
+        """Start the task that drains the outbox onto ``ws``."""
+        idle = asyncio.Event()
+        idle.set()
+        task = asyncio.create_task(self._send_outbox(ws, idle))
+        self._sender_idle = (task, idle)
+        return task
+
+    async def _send_outbox(self, ws, idle: asyncio.Event) -> None:
+        """Send queued frames; ``idle`` is clear exactly while a send runs.
+
+        Taking a frame and clearing ``idle`` happen with no await between
+        them, so a frame is either still in the outbox or being sent.
+        """
+        while True:
+            frame = await self.outbox.get()
+            idle.clear()
+            try:
+                await ws.send(json.dumps(frame))
+            finally:
+                idle.set()
+            # Yield before taking the next frame, so a waiting _stop_sender
+            # (woken by idle.set) cancels us before we start another send.
+            await asyncio.sleep(0)
+
+    async def _stop_sender(self, sender) -> None:
+        """Stop the outbox sender between frames, never in the middle of one.
+
+        Cancelling websockets' send() mid-frame leaves a partial frame on the
+        wire and corrupts the connection, which would lose ``saved`` (sent
+        next on the same socket). So wait until no send is running, then
+        cancel with no await in between: the sender can't take another frame.
+        """
+        task, idle = getattr(self, "_sender_idle", (None, None))
+        if task is sender and idle is not None:
+            while not idle.is_set():
+                await idle.wait()
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+
     async def _handle_rotate_token(self, ws, frame: dict, sender=None) -> bool:
         """Save a replacement key Agora pushed; True means reconnect with it now.
 
@@ -3673,8 +3720,7 @@ class Bridge:
                     if sender is not None:
                         # Like the saved path: a frame the sender took off
                         # the outbox during the close would be lost.
-                        sender.cancel()
-                        await asyncio.gather(sender, return_exceptions=True)
+                        await self._stop_sender(sender)
                     await ws.close()
                     return False
                 error = str(exc)
@@ -3686,8 +3732,7 @@ class Bridge:
         self._use_pairing_key(token)
         self._rotated_id = rotation_id
         if sender is not None:
-            sender.cancel()
-            await asyncio.gather(sender, return_exceptions=True)
+            await self._stop_sender(sender)
         log(f"key rotation {rotation_id}: new key saved to {source.describe()}; reconnecting")
         await ws.send(json.dumps({**result, "ok": True, "stage": "saved"}))
         return True
@@ -3812,12 +3857,7 @@ class Bridge:
 
     async def _pump(self, ws) -> bool:
         """Serve one connection; True when a key rotation retired it."""
-        async def sender() -> None:
-            while True:
-                frame = await self.outbox.get()
-                await ws.send(json.dumps(frame))
-
-        send_task = asyncio.create_task(sender())
+        send_task = self._start_sender(ws)
         try:
             async for raw in ws:
                 try:
@@ -4075,8 +4115,9 @@ class PairingKeySource:
         if not self.writable:
             raise PairingKeyNotSaved(f"the key comes from {self.describe()}")
         target = self._target()
+        existed = target.exists()
         try:
-            original = target.read_bytes() if target.exists() else b""
+            original = target.read_bytes() if existed else b""
             text = original.decode("latin-1")
             if self.kind == "file":
                 body = text.rstrip("\r\n")
@@ -4089,7 +4130,12 @@ class PairingKeySource:
         if self.read() == token:
             return
         try:
-            atomic_write_private(target, original)
+            # Undo exactly: a source that didn't exist goes away again rather
+            # than being left behind as an empty file.
+            if existed:
+                atomic_write_private(target, original)
+            else:
+                target.unlink()
         except OSError:
             raise PairingKeyNotSaved(f"{self.describe()} did not read back the new key",
                                      written=True) from None

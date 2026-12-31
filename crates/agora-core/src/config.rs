@@ -84,6 +84,13 @@ pub struct Rotation {
     pub state: RotationState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Another agent registered with this key while the rotation was
+    /// pending: the key is shared after all. The rotation is then on hold —
+    /// both keys keep working and it never commits by itself, because the
+    /// commit would cut that agent off. The admin cancels or rotates
+    /// manually.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<String>,
     pub started_at: f64,
     pub updated_at: f64,
 }

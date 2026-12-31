@@ -4943,7 +4943,7 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         source = self._env_source()
         before = source.path.read_bytes()
         b, ws = self._bridge(source), _RotationWS()
-        with patch.object(bridge.os, "replace", side_effect=PermissionError("locked")):
+        with patch.object(bridge, "_replace_keeping_access", side_effect=PermissionError("locked")):
             self.assertFalse(await b._handle_rotate_token(ws, self._frame()))
         self.assertEqual([(r["ok"], r["stage"]) for r in ws.sent], [(False, "before_write")])
         self.assertEqual(source.path.read_bytes(), before)
@@ -4976,6 +4976,56 @@ class PairingKeyRotationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ws.sent, [])
         self.assertTrue(ws.closed)
         self.assertEqual(b.token, "old-key")
+
+    def test_read_back_mismatch_removes_a_key_file_that_did_not_exist(self):
+        path = self.dir / "token"
+        source = bridge.PairingKeySource("file", path)
+        with patch.object(source, "read", return_value="something-else"), \
+                self.assertRaises(bridge.PairingKeyNotSaved) as caught:
+            source.write("new-key")
+        self.assertFalse(caught.exception.written)
+        # Undone exactly: no empty key file left behind.
+        self.assertFalse(path.exists())
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    async def test_stop_sender_lets_a_send_in_progress_finish_and_takes_no_more(self):
+        b = self._bridge(self._env_source())
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class SlowWS:
+            sent = []
+
+            async def send(self, data):
+                started.set()
+                await release.wait()
+                self.sent.append(json.loads(data))
+
+        ws = SlowWS()
+        sender = b._start_sender(ws)
+        b.outbox.put_nowait({"n": 1})
+        await started.wait()
+        b.outbox.put_nowait({"n": 2})
+        stop = asyncio.create_task(b._stop_sender(sender))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.assertFalse(stop.done(), "must wait for the send in progress")
+        self.assertFalse(sender.done())
+        release.set()
+        await stop
+        self.assertTrue(sender.done())
+        self.assertEqual(ws.sent, [{"n": 1}])
+        self.assertEqual(b.outbox.get_nowait(), {"n": 2})
+
+    async def test_stop_sender_cancels_an_idle_sender_at_once(self):
+        b = self._bridge(self._env_source())
+        ws = _RotationWS()
+        sender = b._start_sender(ws)
+        await asyncio.sleep(0)
+        await b._stop_sender(sender)
+        self.assertTrue(sender.cancelled())
+        b.outbox.put_nowait({"n": 1})
+        await asyncio.sleep(0)
+        self.assertEqual(ws.sent, [])
 
     async def test_saved_key_rebuilds_socket_url_and_download_credential(self):
         source = self._env_source()

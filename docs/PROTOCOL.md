@@ -844,7 +844,11 @@ Agora offers this only when all of these hold (`auto_rotate` in
 - The key is **dedicated**: exactly one agent has ever registered with it
   (agents with `source = "pairing:{id}"`, plus older rows recorded as
   `pairing:{name}` when no other pairing shares that name; an offline sibling
-  still counts).
+  still counts). If another agent registers with the **current** key while a
+  rotation is pending, the rotation goes on hold (`rotation.blocked_by` names
+  that agent): both keys keep working and it never commits by itself, since
+  the commit would cut that agent off. The admin cancels or rotates manually.
+  An agent that arrives on the next key already has it and does not block.
 - That agent is live right now on a socket that used the **current** key.
 - That socket's `hello` advertised the `rotate_token` capability, at the top
   level of the frame:

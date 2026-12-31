@@ -15,6 +15,7 @@ import {
   canAutoRotate,
   cancelWarningText,
   MANUAL_ROTATE_TEXT,
+  pairingForSource,
   ROTATION_COMMITTED_TEXT,
   ROTATION_STALLED_TEXT,
   rotationPending,
@@ -44,7 +45,7 @@ export function AgentAccessKey({ agentId, agentName, pairingId }: {
   const styles = useStyles();
   const pairings = usePairingTokens(true);
   const { rotate, cancelRotation } = usePairingMutations();
-  const pairing = pairings.data?.find((p) => p.id === pairingId);
+  const pairing = pairingForSource(pairings.data, pairingId);
   const rotation = pairing?.rotation ?? null;
   const pending = rotationPending(rotation);
   const now = useNowSecs(pending);
@@ -138,7 +139,7 @@ export function AgentAccessKey({ agentId, agentName, pairingId }: {
                 <Text style={styles.primaryText}>{rotation?.state === "failed" ? "Rotate again" : "Rotate key"}</Text>
               </Pressable>
             )}
-            <ArmedButton label="Rotate manually" armedLabel="Replace key now?" onConfirm={startManual} />
+            <ArmedButton label="Rotate manually" armedLabel="Replace key now?" onConfirm={startManual} disabled={busy} />
           </View>
           {pending ? <Text style={styles.warning}>{cancelWarningText(rotation)}</Text> : null}
           {!pending && !autoOk && reason ? <Text style={styles.meta}>{reason}</Text> : null}

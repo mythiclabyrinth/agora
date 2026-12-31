@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { pairingRefetchInterval, pairingRotationInFlight } from "../src/api/queries";
+import { pairingRefetchInterval, pairingRotationInFlight, revokePairing } from "../src/api/queries";
+import { ApiError } from "../src/api/client";
 import type { PairingRotationState, PairingToken } from "../src/api/types";
 
 const token = (state?: PairingRotationState): PairingToken => ({
@@ -27,5 +28,32 @@ describe("pairing rotation polling", () => {
     expect(pairingRefetchInterval([token("failed")], true)).toBe(4000);
     expect(pairingRefetchInterval([token()], false)).toBe(false);
     expect(pairingRefetchInterval(undefined, false)).toBe(false);
+  });
+});
+
+describe("revoking a pairing", () => {
+  const api = (fail?: Error) => ({
+    paths: [] as string[],
+    async delete<T>(path: string): Promise<T> {
+      this.paths.push(path);
+      if (fail) throw fail;
+      return { ok: true } as T;
+    },
+  });
+
+  it("deletes by key", async () => {
+    const client = api();
+    await expect(revokePairing(client, "a/b")).resolves.toEqual({ ok: true });
+    expect(client.paths).toEqual(["/api/pairing/a%2Fb"]);
+  });
+
+  it("treats a 404 as already revoked", async () => {
+    await expect(revokePairing(api(new ApiError(404, "unknown pairing token")), "k"))
+      .resolves.toEqual({ ok: true, alreadyRevoked: true });
+  });
+
+  it("still fails on other errors", async () => {
+    const forbidden = new ApiError(403, "admin only");
+    await expect(revokePairing(api(forbidden), "k")).rejects.toBe(forbidden);
   });
 });

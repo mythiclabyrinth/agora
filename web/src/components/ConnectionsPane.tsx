@@ -336,7 +336,12 @@ export function ConnectionsPane() {
             <button className="btn sm" title="Copy access key" onClick={() => copyText(pairing.token, "Token copied")}>Copy key</button>
             <button className="btn sm" onClick={() => manageSource("pairing", pairing.id)}>Manage access</button>
             <button className="btn sm danger"
-              onClick={() => pairMut.revoke.mutate(pairing.token, { onError: err("Revoke failed") })}>
+              onClick={() => pairMut.revoke.mutate(pairing.token, {
+                onError: err("Revoke failed"),
+                // The key changed (rotated) or was already revoked: say so,
+                // so a stale click never looks like a successful revoke.
+                onSuccess: r => { if (r.alreadyRevoked) toast("That key had already changed or been revoked — the list is refreshed; check it and revoke again if needed", { variant: "warn" }); },
+              })}>
               Revoke
             </button>
           </div></article>

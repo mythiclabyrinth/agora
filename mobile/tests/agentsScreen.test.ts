@@ -100,11 +100,14 @@ test("admins manage the pairing key from the expanded details; members never see
   act(() => button("Connection details for Atlas").props.onPress());
   expect(hasText("ACCESS KEY")).toBe(true);
   expect(button("Rotate key")).toBeDefined();
+  expect(usePairingTokens).toHaveBeenCalled();
   act(() => tree.unmount());
+  (usePairingTokens as jest.Mock).mockClear();
   useSession.setState({ instanceAdmin: false });
   render();
   act(() => button("Connection details for Atlas").props.onPress());
   expect(hasText(online.source)).toBe(true);
   expect(hasText("ACCESS KEY")).toBe(false);
-  expect(usePairingTokens).not.toHaveBeenCalledWith(false);
+  // Members never mount the access-key block, so the admin-only pairing list is never queried.
+  expect(usePairingTokens).not.toHaveBeenCalled();
 });
