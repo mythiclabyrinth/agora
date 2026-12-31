@@ -79,6 +79,16 @@ ordered by decreasing severity.
      `--token` still works but warns. The bridge also refuses plaintext `ws://`
      to any non-loopback host (`_reject_insecure_ws`), so a LAN
      misconfiguration can't send the token and traffic in the clear.
+   - *Rotation:* an admin can replace the key from the agent's **Access key**
+     card. When the key came from a token file or the loaded `.env`, the
+     bridge writes the new key there itself (atomic replace, read back,
+     restored on failure). On POSIX the rewritten file ends up owner-only
+     (`0600`) and owned by the user running the bridge; Windows keeps the
+     existing ACL. The key is never logged, and a key from `--token` or the
+     process environment is never written (rotate manually instead). For a
+     key that may have leaked, revoke it or use **Rotate manually**: an
+     automatic rotation keeps the old key valid until it completes. See
+     [Key rotation](README.md#key-rotation).
    - *Still open (hub side):* the token rides in the URL query string, is
      unscoped, and never expires — same as for every bridge; see the Claude
      bridge's SECURITY.md for the hub-side fix sketch.

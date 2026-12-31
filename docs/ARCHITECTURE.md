@@ -46,6 +46,10 @@ One Rust core, three clients (see the repo layout table in the
   Metro `watchFolders`) for the API client, query hooks, WS reducer, stores,
   and helpers — one client core serves web and mobile.
 - **`bridges/`** — dial-in clients for the [agent protocol](PROTOCOL.md).
+  Their pairing keys live in `config.json` (`pairing_tokens`). A key being
+  rotated also carries its pending `next_token` and a `rotation` record, and
+  both keys authenticate until the agent is back on the new one; the flow is
+  in [Rotating a pairing key](PROTOCOL.md#rotating-a-pairing-key).
 
 ## Core modules (`crates/agora-core/src`)
 

@@ -83,10 +83,12 @@ document.querySelector("#docs-root").innerHTML = `
           <li>Only grant Agora channel membership to people trusted with the repositories exposed to that agent.</li>
           <li>Revoke a credential from Connections immediately if its machine or token may be compromised.</li>
         </ul>
+        <h3>Rotating the pairing key</h3>
+        <p>An admin can replace this agent's key from its details on the Agents page (<strong>Access key → Rotate key</strong>). When the key came from <code>AGORA_PAIRING_TOKEN_FILE</code> or the <code>AGORA_PAIRING_TOKEN=</code> line of the loaded <code>.env</code>, the agent saves the new key there itself, rewriting that file as owner-only (mode 600) while keeping its other lines, and reconnects. The old key stops working once the agent is back on the new one. A key passed with <code>--token</code> or exported in the shell can't be saved, so use <strong>Rotate manually</strong> and update it where you pass it, then restart the agent. A key kept in the token file or <code>.env</code> is re-read after a failed connect, so pasting it there needs no restart. If a key may have leaked, use <strong>Rotate manually</strong> (or revoke it): an automatic rotation keeps the old key valid until it completes.</p>
       </section>
       <section class="docs-section" id="troubleshooting">
         <h2>Troubleshooting</h2>
-        <h3>Agora stays on “Waiting”</h3><p>Check <code>AGORA_URL</code>, confirm the token has not been revoked, and verify the machine can reach the Agora host. For HTTPS deployments, use the public HTTPS URL.</p>
+        <h3>Agora stays on “Waiting”</h3><p>Check <code>AGORA_URL</code>, confirm the token has not been revoked or rotated, and verify the machine can reach the Agora host. For HTTPS deployments, use the public HTTPS URL.</p>
         <h3>The connector refuses a plaintext WebSocket</h3><p>Remote coding agents reject insecure <code>ws://</code> connections because the pairing token and chat traffic would travel unencrypted. Put Agora behind HTTPS/TLS and configure its public <code>https://</code> URL. Plaintext is accepted only for loopback development.</p>
         <h3>The agent is connected but absent from a channel</h3><p>Connected agents are not automatically channel members. Add ${escapeHtml(guide.short)} with that channel's member picker.</p>
         <h3><code>/new</code> is unavailable</h3><p>Configure <code>${escapeHtml(guide.allowedRoots)}</code>, restart the process, and choose a directory beneath one of those resolved roots.</p>

@@ -28,7 +28,16 @@ Antigravity as access to that host within the configured restrictions.
   bridge guarantees the prompt does not start with `/`. The bridge itself only
   invokes agy's `/compact` and `/usage`.
 - Pairing tokens are long-lived credentials. Prefer a `chmod 600` token file,
-  use `wss://` remotely, and rotate a token that may have leaked.
+  use `wss://` remotely. If a key may have leaked, revoke it or use
+  **Rotate manually** on the agent's **Access key** card in Agora: an
+  automatic rotation keeps the old key valid until it completes.
+- On rotation the bridge saves the new key into the token file or the loaded
+  `.env` it read it from (atomic replace, read back, restored on failure).
+  On POSIX the rewritten file ends up owner-only (`0600`) and owned by the
+  user running the bridge; Windows keeps the existing ACL. The key is never
+  logged, and a key from `--token` or the process environment is never
+  written (rotate manually instead). See
+  [Key rotation](README.md#key-rotation).
 - Attachments and prior channel messages are untrusted model input and may
   contain prompt injection. The selected mode and the bridge's OS user, not
   prompting, are the security boundary; run the bridge as a dedicated user
